@@ -24,11 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
@@ -102,6 +104,8 @@ fun SettingsScreen(
     onOpenResearchCenter: () -> Unit,
     onOpenCodingWorkspace: () -> Unit,
     onOpenImageStudio: () -> Unit,
+    onOpenPhonePilot: () -> Unit = {},
+    onOpenGitHubHub: () -> Unit = {},
     onOpenProjectFiles: (String) -> Unit,
     onAnalyzeExternalFile: (LoadedAttachment) -> Unit,
     onErrorNotice: (String) -> Unit
@@ -193,6 +197,12 @@ fun SettingsScreen(
                     }
                     CenterNavRow(Icons.Filled.Code, "Coding Workspace", "Multi-file code studio & AI debugging") {
                         onOpenCodingWorkspace()
+                    }
+                    CenterNavRow(Icons.Filled.PhoneAndroid, "Phone Pilot", "App discovery, Accessibility screen automation & 3D .obj helper") {
+                        onOpenPhonePilot()
+                    }
+                    CenterNavRow(Icons.Filled.CloudDownload, "GitHub Download Hub", "Search repos, configure download rules & import codebases") {
+                        onOpenGitHubHub()
                     }
                     CenterNavRow(Icons.Filled.Palette, "Image Studio", "Gemini Nano Banana 2.1 synthesis & editing") {
                         onOpenImageStudio()

@@ -37,12 +37,14 @@ import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -107,6 +109,8 @@ fun HomeScreen(
     onOpenProjects: () -> Unit,
     onOpenProjectCoding: (String) -> Unit,
     onOpenAgents: () -> Unit,
+    onOpenPhonePilot: (String) -> Unit,
+    onOpenGitHubHub: (String) -> Unit,
     onErrorNotice: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -417,6 +421,21 @@ fun HomeScreen(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+
+                                    IconButton(
+                                        onClick = {
+                                            val goal = promptText.trim()
+                                            if (goal.isNotBlank()) promptText = ""
+                                            onOpenPhonePilot(goal)
+                                        },
+                                        modifier = Modifier.testTag("home_phone_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PhoneAndroid,
+                                            contentDescription = stringResource(R.string.cd_phone_pilot),
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
                                 }
 
                                 FilledIconButton(
@@ -459,6 +478,16 @@ fun HomeScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        QuickActionPill(Icons.Filled.PhoneAndroid, "Phone Pilot", "phone_action") {
+                            val goal = promptText.trim()
+                            if (goal.isNotBlank()) promptText = ""
+                            onOpenPhonePilot(goal)
+                        }
+                        QuickActionPill(Icons.Filled.CloudDownload, "GitHub", "github_action") {
+                            val q = promptText.trim()
+                            if (q.isNotBlank()) promptText = ""
+                            onOpenGitHubHub(q)
+                        }
                         QuickActionPill(Icons.Filled.TravelExplore, "Deep Research", "research_action", onOpenResearch)
                         QuickActionPill(Icons.Filled.Code, "Code", "code_action", onOpenCodeWorkspace)
                         QuickActionPill(Icons.Filled.Palette, "Create Image", "image_action", onOpenImageStudio)

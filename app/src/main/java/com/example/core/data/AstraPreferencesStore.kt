@@ -28,10 +28,14 @@ data class AstraUserSettings(
     val openAiModelName: String = "gpt-4o-mini",
     val anthropicBaseUrl: String = "https://api.anthropic.com/v1",
     val anthropicApiKey: String = "",
-    val anthropicModelName: String = "claude-3-5-sonnet-latest"
+    val anthropicModelName: String = "claude-3-5-sonnet-latest",
+    val gitHubToken: String = "",
+    val gitHubAutoImportToProject: Boolean = true,
+    val gitHubDownloadNotifications: Boolean = true
 ) {
     val isOpenAiConfigured: Boolean get() = openAiApiKey.isNotBlank() && openAiBaseUrl.isNotBlank()
     val isAnthropicConfigured: Boolean get() = anthropicApiKey.isNotBlank() && anthropicBaseUrl.isNotBlank()
+    val isGitHubTokenConfigured: Boolean get() = gitHubToken.isNotBlank()
 }
 
 class AstraPreferencesStore(private val context: Context) {
@@ -49,6 +53,9 @@ class AstraPreferencesStore(private val context: Context) {
         val ANTHROPIC_BASE_URL = stringPreferencesKey("anthropic_base_url")
         val ANTHROPIC_API_KEY = stringPreferencesKey("anthropic_api_key")
         val ANTHROPIC_MODEL = stringPreferencesKey("anthropic_model_name")
+        val GITHUB_TOKEN = stringPreferencesKey("github_personal_token")
+        val GITHUB_AUTO_IMPORT = booleanPreferencesKey("github_auto_import_project")
+        val GITHUB_NOTIFY = booleanPreferencesKey("github_download_notifications")
     }
 
     val settingsFlow: Flow<AstraUserSettings> = context.astraDataStore.data.map { prefs ->
@@ -67,7 +74,10 @@ class AstraPreferencesStore(private val context: Context) {
             openAiModelName = prefs[Keys.OPENAI_MODEL] ?: "gpt-4o-mini",
             anthropicBaseUrl = prefs[Keys.ANTHROPIC_BASE_URL] ?: "https://api.anthropic.com/v1",
             anthropicApiKey = prefs[Keys.ANTHROPIC_API_KEY] ?: "",
-            anthropicModelName = prefs[Keys.ANTHROPIC_MODEL] ?: "claude-3-5-sonnet-latest"
+            anthropicModelName = prefs[Keys.ANTHROPIC_MODEL] ?: "claude-3-5-sonnet-latest",
+            gitHubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
+            gitHubAutoImportToProject = prefs[Keys.GITHUB_AUTO_IMPORT] ?: true,
+            gitHubDownloadNotifications = prefs[Keys.GITHUB_NOTIFY] ?: true
         )
     }
 
@@ -113,10 +123,29 @@ class AstraPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun saveGitHubConfig(
+        token: String,
+        autoImportToProject: Boolean,
+        downloadNotifications: Boolean
+    ) {
+        context.astraDataStore.edit {
+            it[Keys.GITHUB_TOKEN] = token.trim()
+            it[Keys.GITHUB_AUTO_IMPORT] = autoImportToProject
+            it[Keys.GITHUB_NOTIFY] = downloadNotifications
+        }
+    }
+
+    suspend fun clearGitHubToken() {
+        context.astraDataStore.edit {
+            it.remove(Keys.GITHUB_TOKEN)
+        }
+    }
+
     suspend fun clearAllProviderKeys() {
         context.astraDataStore.edit {
             it.remove(Keys.OPENAI_API_KEY)
             it.remove(Keys.ANTHROPIC_API_KEY)
+            it.remove(Keys.GITHUB_TOKEN)
         }
     }
 }

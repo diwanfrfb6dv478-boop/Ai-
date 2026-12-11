@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Route
@@ -75,7 +76,8 @@ fun AgentsScreen(
     onLaunchTask: (name: String, description: String, agent: AgentType, requireApproval: Boolean) -> Unit,
     onApproveTask: (AgentTask) -> Unit,
     onStopTask: (AgentTask) -> Unit,
-    onDeleteTask: (String) -> Unit
+    onDeleteTask: (String) -> Unit,
+    onOpenPhonePilot: (String) -> Unit = {}
 ) {
     var goalName by remember { mutableStateOf("") }
     var goalDetails by remember { mutableStateOf("") }
@@ -204,22 +206,34 @@ fun AgentsScreen(
                         }
                         Button(
                             onClick = {
-                                val name = goalName.ifBlank { goalDetails.take(60) }
-                                val desc = goalDetails.ifBlank { name }
-                                goalName = ""
-                                goalDetails = ""
-                                onLaunchTask(name, desc, selectedAgent, requireApproval)
+                                if (selectedAgent == AgentType.PHONE_PILOT) {
+                                    val combined = listOf(goalName.trim(), goalDetails.trim())
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" — ")
+                                    goalName = ""
+                                    goalDetails = ""
+                                    onOpenPhonePilot(combined)
+                                } else {
+                                    val name = goalName.ifBlank { goalDetails.take(60) }
+                                    val desc = goalDetails.ifBlank { name }
+                                    goalName = ""
+                                    goalDetails = ""
+                                    onLaunchTask(name, desc, selectedAgent, requireApproval)
+                                }
                             },
-                            enabled = goalName.isNotBlank() || goalDetails.isNotBlank(),
+                            enabled = selectedAgent == AgentType.PHONE_PILOT || goalName.isNotBlank() || goalDetails.isNotBlank(),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
                                 .testTag("agent_launch_button")
                         ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Icon(
+                                if (selectedAgent == AgentType.PHONE_PILOT) Icons.Filled.PhoneAndroid else Icons.Filled.PlayArrow,
+                                contentDescription = null
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Plan & Launch Task")
+                            Text(if (selectedAgent == AgentType.PHONE_PILOT) "Open Phone Pilot Controller" else "Plan & Launch Task")
                         }
                     }
                 }
@@ -424,4 +438,5 @@ private fun agentIcon(agent: AgentType): ImageVector = when (agent) {
     AgentType.ANALYSIS -> Icons.Filled.Analytics
     AgentType.CREATIVE -> Icons.Filled.Palette
     AgentType.REVIEW -> Icons.AutoMirrored.Filled.FactCheck
+    AgentType.PHONE_PILOT -> Icons.Filled.PhoneAndroid
 }

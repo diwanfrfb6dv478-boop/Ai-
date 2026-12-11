@@ -413,6 +413,41 @@ class AstraLocalRepository(private val dao: AstraDao) {
         }
     }
 
+    // --- GitHub Downloads ---
+
+    fun observeGitHubDownloads(): Flow<List<GitHubDownloadRecord>> =
+        dao.observeGitHubDownloads().map { rows -> rows.map { it.toDomain() } }
+
+    suspend fun saveGitHubDownload(record: GitHubDownloadRecord): Result<String> = runSafely {
+        val id = record.id.ifBlank { newId("ghdl") }
+        val now = System.currentTimeMillis()
+        dao.upsertGitHubDownload(
+            GitHubDownloadEntity(
+                id = id,
+                owner = record.owner.take(120),
+                repo = record.repo.take(120),
+                branchOrTag = record.branchOrTag.take(120),
+                mode = record.mode,
+                status = record.status,
+                progressPercent = record.progressPercent.coerceIn(0, 100),
+                bytesDownloaded = record.bytesDownloaded.coerceAtLeast(0L),
+                totalBytes = record.totalBytes,
+                localFilePath = record.localFilePath,
+                importedProjectId = record.importedProjectId,
+                extractedFileCount = record.extractedFileCount.coerceAtLeast(0),
+                extensionFilter = record.extensionFilter.take(200),
+                errorMessage = record.errorMessage?.take(1000),
+                createdAtMillis = record.createdAtMillis,
+                updatedAtMillis = now
+            )
+        )
+        id
+    }
+
+    suspend fun deleteGitHubDownload(id: String): Result<Unit> = runSafely {
+        dao.deleteGitHubDownload(id)
+    }
+
     private suspend inline fun <T> runSafely(block: () -> T): Result<T> {
         return try {
             Result.success(block())
@@ -521,6 +556,25 @@ private fun UsageRecordEntity.toDomain() = UsageRecord(
     estimatedInputTokens = estimatedInputTokens,
     estimatedOutputTokens = estimatedOutputTokens,
     estimatedCostUsd = estimatedCostUsd,
+    createdAtMillis = createdAtMillis,
+    updatedAtMillis = updatedAtMillis
+)
+
+private fun GitHubDownloadEntity.toDomain() = GitHubDownloadRecord(
+    id = id,
+    owner = owner,
+    repo = repo,
+    branchOrTag = branchOrTag,
+    mode = mode,
+    status = status,
+    progressPercent = progressPercent,
+    bytesDownloaded = bytesDownloaded,
+    totalBytes = totalBytes,
+    localFilePath = localFilePath,
+    importedProjectId = importedProjectId,
+    extractedFileCount = extractedFileCount,
+    extensionFilter = extensionFilter,
+    errorMessage = errorMessage,
     createdAtMillis = createdAtMillis,
     updatedAtMillis = updatedAtMillis
 )

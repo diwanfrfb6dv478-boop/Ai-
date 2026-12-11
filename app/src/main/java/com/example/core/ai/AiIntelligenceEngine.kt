@@ -64,6 +64,43 @@ data class StructuredTaskPlan(
     val verificationChecks: List<String>
 )
 
+enum class PhoneActionType {
+    LAUNCH_APP,
+    SEARCH_STORE,
+    TAP_NODE,
+    TAP_COORDINATES,
+    SWIPE,
+    TYPE_TEXT,
+    SCROLL_FORWARD,
+    SCROLL_BACKWARD,
+    PRESS_BACK,
+    PRESS_HOME,
+    WAIT,
+    COMPLETE,
+    FAILED
+}
+
+data class PhoneGoalPlan(
+    val targetAppQuery: String,
+    val webSearchQuery: String,
+    val is3dModelGoal: Boolean,
+    val objMeshPrompt: String,
+    val overviewSteps: List<String>
+)
+
+data class PhoneStepAction(
+    val actionType: PhoneActionType,
+    val nodeIndex: Int? = null,
+    val xNorm: Int = 500,
+    val yNorm: Int = 500,
+    val endXNorm: Int = 500,
+    val endYNorm: Int = 500,
+    val text: String = "",
+    val appQuery: String = "",
+    val reason: String = "",
+    val progressPercent: Int = 0
+)
+
 sealed interface StreamChunkEvent {
     data class Delta(val accumulatedText: String, val modelUsed: String) : StreamChunkEvent
     data class Completed(
@@ -159,6 +196,87 @@ class AiIntelligenceEngine {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = planConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private val phoneGoalSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "targetAppQuery" to Schema.string(description = "Primary Android app name to search and open, e.g. 'Prisma 3D' or empty if none"),
+                "webSearchQuery" to Schema.string(description = "Concise web search query to find exact tutorial/UI steps for this task"),
+                "is3dModelGoal" to Schema.boolean(description = "True if the user asks to create/make/build a 3D model, mesh, or Prisma 3D asset"),
+                "objMeshPrompt" to Schema.string(description = "If is3dModelGoal is true, short description of the 3D object to build as a Wavefront .obj mesh"),
+                "overviewSteps" to Schema.array(
+                    items = Schema.string(),
+                    description = "Ordered high-level workflow steps (3 to 7 steps) to complete the user goal on phone"
+                )
+            )
+        )
+    }
+
+    private fun phoneGoalConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = phoneGoalSchema
+        maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private val primaryPhoneGoalModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = phoneGoalConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackPhoneGoalModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = phoneGoalConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private val phoneActionSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "actionType" to Schema.enumeration(
+                    values = PhoneActionType.entries.map { it.name },
+                    description = "Single next action to execute on the Android phone"
+                ),
+                "nodeIndex" to Schema.integer(description = "Target [index] from Accessibility UI tree for TAP_NODE or TYPE_TEXT, or -1 if unused"),
+                "xNorm" to Schema.integer(description = "Normalized X coordinate 0..1000 for TAP_COORDINATES or SWIPE start"),
+                "yNorm" to Schema.integer(description = "Normalized Y coordinate 0..1000 for TAP_COORDINATES or SWIPE start"),
+                "endXNorm" to Schema.integer(description = "Normalized end X coordinate 0..1000 for SWIPE"),
+                "endYNorm" to Schema.integer(description = "Normalized end Y coordinate 0..1000 for SWIPE"),
+                "text" to Schema.string(description = "Text to type for TYPE_TEXT"),
+                "appQuery" to Schema.string(description = "App name for LAUNCH_APP or SEARCH_STORE"),
+                "reason" to Schema.string(description = "Clear explanation of why this action moves closer to completing the goal, or final verification summary when COMPLETE/FAILED"),
+                "progressPercent" to Schema.integer(description = "Estimated completion percentage 0..100")
+            )
+        )
+    }
+
+    private fun phoneActionConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = phoneActionSchema
+        maxOutputTokens = 1024
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private val primaryPhoneActionModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = phoneActionConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackPhoneActionModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = phoneActionConfig(ThinkingLevel.MINIMAL)
         )
     }
 
@@ -410,6 +528,130 @@ class AiIntelligenceEngine {
                 "No image was returned. Note: Gemini image generation requires a Blaze billing plan on the linked Firebase project."
             )
         }
+    }
+
+    suspend fun planPhoneWorkflow(
+        goal: String,
+        installedAppHints: List<String>,
+        webGuideSnippet: String
+    ): PhoneGoalPlan {
+        val prompt = buildString {
+            appendLine("You are the ZOODO ASTRA Phone Pilot planner.")
+            appendLine("User phone automation goal: $goal")
+            if (installedAppHints.isNotEmpty()) {
+                appendLine("Matching installed apps found on device: ${installedAppHints.joinToString(", ")}")
+            } else {
+                appendLine("No matching app was pre-detected; identify the exact app name to search.")
+            }
+            if (webGuideSnippet.isNotBlank()) {
+                appendLine("\nLive Web Search Guide Context:\n${webGuideSnippet.take(3500)}")
+            }
+            appendLine("\nProduce the structured PhoneGoalPlan JSON.")
+        }
+
+        val jsonString = runWithFallback(primaryPhoneGoalModel, fallbackPhoneGoalModel) { model, _ ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                buffer.append(chunk.text.orEmpty())
+            }
+            buffer.toString()
+        }
+        val json = JSONObject(jsonString)
+        val stepsArr = json.optJSONArray("overviewSteps") ?: JSONArray()
+        val steps = (0 until stepsArr.length()).map { stepsArr.getString(it) }
+            .ifEmpty { listOf("Search target app", "Launch app & inspect workspace", "Execute requested steps", "Verify completion") }
+
+        return PhoneGoalPlan(
+            targetAppQuery = json.optString("targetAppQuery", ""),
+            webSearchQuery = json.optString("webSearchQuery", goal.take(80)),
+            is3dModelGoal = json.optBoolean("is3dModelGoal", false),
+            objMeshPrompt = json.optString("objMeshPrompt", goal),
+            overviewSteps = steps
+        )
+    }
+
+    suspend fun decideNextPhoneAction(
+        goal: String,
+        stepIndex: Int,
+        maxSteps: Int,
+        currentPackage: String,
+        uiNodesTree: String,
+        actionHistory: List<String>,
+        webGuideSnippet: String,
+        screenBitmap: Bitmap?
+    ): PhoneStepAction {
+        val promptText = buildString {
+            appendLine("You are ZOODO ASTRA Phone Pilot controlling an Android phone step-by-step.")
+            appendLine("Goal: $goal")
+            appendLine("Step: $stepIndex of $maxSteps")
+            appendLine("Active App Package: ${currentPackage.ifBlank { "unknown" }}")
+            if (webGuideSnippet.isNotBlank()) {
+                appendLine("Reference Workflow Guide:\n${webGuideSnippet.take(1800)}")
+            }
+            if (actionHistory.isNotEmpty()) {
+                appendLine("Actions already executed:\n${actionHistory.takeLast(8).joinToString("\n") { "- $it" }}")
+            }
+            appendLine("Current Screen Accessibility UI Tree:\n${uiNodesTree.take(5500)}")
+            appendLine(
+                """
+                Choose ONE safe, accurate next action:
+                - Prefer TAP_NODE with exact [index] when a matching clickable button/tab/menu exists in the UI tree.
+                - Use TAP_COORDINATES (0..1000 normalized) or SWIPE when tapping 3D canvas/OpenGL/icon toolbars (like Prisma 3D toolbar icons visible in the screenshot).
+                - Use TYPE_TEXT to enter text into an editable field (optionally specify nodeIndex).
+                - Use LAUNCH_APP if you need to switch to a different app, or SEARCH_STORE if the app is missing.
+                - Choose COMPLETE once the user's goal has been genuinely achieved on screen, or FAILED if blocked (explain why clearly).
+                """.trimIndent()
+            )
+        }
+
+        val inputContent = content("user") {
+            if (screenBitmap != null) {
+                image(screenBitmap)
+            }
+            text(promptText)
+        }
+
+        val jsonString = runWithFallback(primaryPhoneActionModel, fallbackPhoneActionModel) { model, _ ->
+            val buffer = StringBuilder()
+            model.generateContentStream(inputContent).collect { chunk ->
+                buffer.append(chunk.text.orEmpty())
+            }
+            buffer.toString()
+        }
+
+        val json = JSONObject(jsonString)
+        val actionType = safeEnum(json.optString("actionType"), PhoneActionType.WAIT)
+        val rawNodeIdx = json.optInt("nodeIndex", -1)
+        return PhoneStepAction(
+            actionType = actionType,
+            nodeIndex = rawNodeIdx.takeIf { it >= 0 },
+            xNorm = json.optInt("xNorm", 500).coerceIn(5, 995),
+            yNorm = json.optInt("yNorm", 500).coerceIn(5, 995),
+            endXNorm = json.optInt("endXNorm", 500).coerceIn(5, 995),
+            endYNorm = json.optInt("endYNorm", 500).coerceIn(5, 995),
+            text = json.optString("text", ""),
+            appQuery = json.optString("appQuery", ""),
+            reason = json.optString("reason", "Executing step $stepIndex"),
+            progressPercent = json.optInt("progressPercent", (stepIndex * 100 / maxSteps)).coerceIn(0, 100)
+        )
+    }
+
+    suspend fun generateWavefrontObjMesh(modelDescription: String): String {
+        val prompt = """
+            Generate a clean, geometrically valid Wavefront .obj 3D model representing:
+            "$modelDescription"
+
+            Strict requirements:
+            - Output ONLY valid Wavefront .obj text inside a ```obj``` fenced block (using # comments, o object names, v x y z vertices, and f 1-based vertex index faces).
+            - Build recognizable multi-part 3D geometry (30 to 140 vertices, closed quads/triangles, proper proportions, centered near origin X=0, Y>=0, Z=0).
+            - Every face index MUST reference a valid 1-based vertex index already defined above it. Do not use texture/normal slashes like v/vt/vn—use plain `f i1 i2 i3` or `f i1 i2 i3 i4`.
+            - Suitable for direct import into Prisma 3D on Android.
+        """.trimIndent()
+        return generateTextOnce(
+            prompt = prompt,
+            modelId = "gemini-4-hydrogen",
+            systemInstruction = "You are a 3D CAD & procedural geometry generator outputting clean Wavefront .obj meshes."
+        )
     }
 
     suspend fun checkProviderHealth(settings: AstraUserSettings): List<ProviderHealthStatus> =

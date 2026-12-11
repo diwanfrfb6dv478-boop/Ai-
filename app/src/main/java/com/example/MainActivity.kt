@@ -60,14 +60,18 @@ import com.example.core.tools.AstraTextToSpeech
 import com.example.ui.screens.AgentsScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.CodingWorkspaceScreen
+import com.example.ui.screens.GitHubHubScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ImageStudioScreen
 import com.example.ui.screens.MemoryCenterScreen
+import com.example.ui.screens.PhonePilotScreen
 import com.example.ui.screens.ProjectsScreen
 import com.example.ui.screens.ResearchCenterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.ZoodoAstraTheme
 import com.example.ui.viewmodel.AstraWorkspaceViewModel
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 
 object AstraRoutes {
@@ -80,6 +84,8 @@ object AstraRoutes {
     const val CODING = "coding_workspace"
     const val MEMORY = "memory_center"
     const val IMAGE_STUDIO = "image_studio"
+    const val PHONE_PILOT = "phone_pilot"
+    const val GITHUB_HUB = "github_hub"
 }
 
 private data class BottomTab(
@@ -159,6 +165,10 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
     val codingOutput by viewModel.codingAssistantOutput.collectAsStateWithLifecycle()
     val memorySummary by viewModel.memorySummaryOutput.collectAsStateWithLifecycle()
     val transientBanner by viewModel.transientBanner.collectAsStateWithLifecycle()
+    val phonePilotState by viewModel.phonePilotState.collectAsStateWithLifecycle()
+    val gitHubSearchState by viewModel.gitHubSearchState.collectAsStateWithLifecycle()
+    val gitHubDownloadsState by viewModel.gitHubDownloadsState.collectAsStateWithLifecycle()
+    var pendingPhoneGoalHint by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         viewModel.speakTextEvents.collect { replyText ->
@@ -304,6 +314,14 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
                                     navController.navigate(AstraRoutes.CODING)
                                 },
                                 onOpenAgents = { navigateTopTab(AstraRoutes.AGENTS) },
+                                onOpenPhonePilot = { initialGoal ->
+                                    if (initialGoal.isNotBlank()) pendingPhoneGoalHint = initialGoal
+                                    navController.navigate(AstraRoutes.PHONE_PILOT)
+                                },
+                                onOpenGitHubHub = { initialQuery ->
+                                    if (initialQuery.isNotBlank()) viewModel.searchGitHub(initialQuery)
+                                    navController.navigate(AstraRoutes.GITHUB_HUB)
+                                },
                                 onErrorNotice = { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                 }
@@ -340,7 +358,11 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
                                 },
                                 onApproveTask = viewModel::approveAndExecuteTask,
                                 onStopTask = viewModel::stopAgentTask,
-                                onDeleteTask = viewModel::deleteAgentTask
+                                onDeleteTask = viewModel::deleteAgentTask,
+                                onOpenPhonePilot = { initialGoal ->
+                                    if (initialGoal.isNotBlank()) pendingPhoneGoalHint = initialGoal
+                                    navController.navigate(AstraRoutes.PHONE_PILOT)
+                                }
                             )
                         }
 
@@ -362,6 +384,9 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
                                 onOpenCodingWorkspace = { projId ->
                                     viewModel.selectActiveProject(projId)
                                     navController.navigate(AstraRoutes.CODING)
+                                },
+                                onOpenGitHubHub = {
+                                    navController.navigate(AstraRoutes.GITHUB_HUB)
                                 }
                             )
                         }
@@ -391,6 +416,8 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
                                     navController.navigate(AstraRoutes.CODING)
                                 },
                                 onOpenImageStudio = { navController.navigate(AstraRoutes.IMAGE_STUDIO) },
+                                onOpenPhonePilot = { navController.navigate(AstraRoutes.PHONE_PILOT) },
+                                onOpenGitHubHub = { navController.navigate(AstraRoutes.GITHUB_HUB) },
                                 onOpenProjectFiles = { projId ->
                                     viewModel.selectActiveProject(projId)
                                     navController.navigate(AstraRoutes.CODING)
@@ -478,6 +505,49 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
                                 onGenerateImage = viewModel::generateStudioImage,
                                 onNotice = { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            )
+                        }
+
+                        composable(AstraRoutes.PHONE_PILOT) {
+                            PhonePilotScreen(
+                                uiState = phonePilotState,
+                                initialGoalHint = pendingPhoneGoalHint,
+                                onClearInitialHint = { pendingPhoneGoalHint = "" },
+                                onBack = { navController.popBackStack() },
+                                onRefreshStatus = viewModel::refreshPhonePilotStatus,
+                                onOpenAccessibilitySetup = viewModel::openAccessibilitySetup,
+                                onStartAutomation = viewModel::startPhoneAutomation,
+                                onStopAutomation = viewModel::stopPhoneAutomation,
+                                onApprovePendingStep = viewModel::approvePendingPhoneStep,
+                                onSkipPendingStep = viewModel::skipPendingPhoneStep,
+                                onLaunchInstalledApp = viewModel::launchInstalledApp,
+                                onSearchPlayStore = viewModel::searchPlayStoreForApp,
+                                onSearchWeb = viewModel::searchWebForQuery,
+                                onGenerate3dObjOnly = viewModel::generateStandalone3dObj,
+                                onOpenObjIn3dApp = viewModel::openObjInExternalApp
+                            )
+                        }
+
+                        composable(AstraRoutes.GITHUB_HUB) {
+                            GitHubHubScreen(
+                                hubState = gitHubSearchState,
+                                downloadsState = gitHubDownloadsState,
+                                settings = settings,
+                                onBack = { navController.popBackStack() },
+                                onSearch = viewModel::searchGitHub,
+                                onSelectRepo = viewModel::selectGitHubRepo,
+                                onUpdateConfig = viewModel::updateGitHubDownloadConfig,
+                                onSaveProcessSettings = viewModel::saveGitHubProcessSettings,
+                                onClearToken = viewModel::clearGitHubToken,
+                                onStartDownload = viewModel::startGitHubDownloadProcess,
+                                onCancelDownload = viewModel::cancelGitHubDownload,
+                                onDeleteDownload = viewModel::deleteGitHubDownload,
+                                onExportToUri = viewModel::exportGitHubDownloadToUri,
+                                onShareDownload = viewModel::shareGitHubDownload,
+                                onOpenImportedProject = { projId ->
+                                    viewModel.selectActiveProject(projId)
+                                    navController.navigate(AstraRoutes.CODING)
                                 }
                             )
                         }

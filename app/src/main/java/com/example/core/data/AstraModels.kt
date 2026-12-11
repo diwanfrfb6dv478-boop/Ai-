@@ -34,7 +34,8 @@ enum class AgentType(val title: String, val specialty: String) {
     DOCUMENT("Document Agent", "Document parsing, PDF analysis, and structured summarization"),
     ANALYSIS("Analysis Agent", "Data, image, screenshot, and technical diagnostics"),
     CREATIVE("Creative Agent", "Original concepts, narratives, UI copy, and design ideas"),
-    REVIEW("Review Agent", "Constraint verification, contradiction checks, and QA sign-off")
+    REVIEW("Review Agent", "Constraint verification, contradiction checks, and QA sign-off"),
+    PHONE_PILOT("Phone Pilot Agent", "Searches apps, reads live UI, and executes multi-step phone actions")
 }
 
 enum class TaskStatus(val label: String) {
@@ -155,6 +156,45 @@ data class UsageRecord(
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
+
+enum class GitHubDownloadMode(val label: String) {
+    IMPORT_PROJECT("Extract to Coding Workspace"),
+    SOURCE_ZIP("Save Source Archive (.zip)"),
+    RELEASE_ASSET("Download Release Asset")
+}
+
+enum class GitHubDownloadStatus(val label: String) {
+    QUEUED("QUEUED"),
+    FETCHING_METADATA("FETCHING"),
+    DOWNLOADING("DOWNLOADING"),
+    EXTRACTING("EXTRACTING"),
+    COMPLETED("COMPLETED"),
+    FAILED("FAILED"),
+    CANCELLED("CANCELLED")
+}
+
+data class GitHubDownloadRecord(
+    val id: String = "",
+    val owner: String = "",
+    val repo: String = "",
+    val branchOrTag: String = "main",
+    val mode: String = GitHubDownloadMode.IMPORT_PROJECT.name,
+    val status: String = GitHubDownloadStatus.QUEUED.name,
+    val progressPercent: Int = 0,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val localFilePath: String? = null,
+    val importedProjectId: String? = null,
+    val extractedFileCount: Int = 0,
+    val extensionFilter: String = "",
+    val errorMessage: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+) {
+    val parsedMode: GitHubDownloadMode get() = safeEnum(mode, GitHubDownloadMode.IMPORT_PROJECT)
+    val parsedStatus: GitHubDownloadStatus get() = safeEnum(status, GitHubDownloadStatus.QUEUED)
+    val fullName: String get() = if (owner.isNotBlank() && repo.isNotBlank()) "$owner/$repo" else repo
+}
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>

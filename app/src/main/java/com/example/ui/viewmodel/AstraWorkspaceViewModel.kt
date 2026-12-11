@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -10,6 +11,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.ai.AiIntelligenceEngine
 import com.example.core.ai.ModelRegistry
+import com.example.core.ai.PhoneActionType
+import com.example.core.ai.PhoneStepAction
 import com.example.core.ai.ProviderHealthStatus
 import com.example.core.ai.StreamChunkEvent
 import com.example.core.ai.TaskKind
@@ -22,6 +25,9 @@ import com.example.core.data.AstraUserSettings
 import com.example.core.data.ChatMessage
 import com.example.core.data.CodeFile
 import com.example.core.data.Conversation
+import com.example.core.data.GitHubDownloadMode
+import com.example.core.data.GitHubDownloadRecord
+import com.example.core.data.GitHubDownloadStatus
 import com.example.core.data.MemoryItem
 import com.example.core.data.MemoryScope
 import com.example.core.data.MessageRole
@@ -31,14 +37,29 @@ import com.example.core.data.ResearchReport
 import com.example.core.data.TaskStatus
 import com.example.core.data.UiState
 import com.example.core.data.UsageRecord
+import com.example.core.device.AppSearchAndLauncher
+import com.example.core.device.AstraAccessibilityService
+import com.example.core.device.GeneratedObjMesh
+import com.example.core.device.GitHubDownloadNotificationBridge
+import com.example.core.device.GitHubDownloadNotificationHelper
+import com.example.core.device.InstalledAppInfo
+import com.example.core.device.Obj3DModelGenerator
+import com.example.core.device.PhonePilotNotificationBridge
+import com.example.core.device.PhonePilotNotificationHelper
 import com.example.core.tools.FetchedWebSource
+import com.example.core.tools.GitHubRepoDetails
+import com.example.core.tools.GitHubRepoSummary
+import com.example.core.tools.GitHubService
 import com.example.core.tools.LoadedAttachment
 import com.example.core.tools.WebResearchService
 import com.example.ui.theme.AstraThemeMode
+import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,10 +104,57 @@ data class ChatUiSnapshot(
     val pendingAttachment: LoadedAttachment? = null
 )
 
+enum class PhonePilotPhase {
+    IDLE,
+    RESEARCHING,
+    LAUNCHING_APP,
+    OBSERVING_AND_EXECUTING,
+    WAITING_STEP_APPROVAL,
+    COMPLETED,
+    FAILED,
+    STOPPED
+}
+
+data class PhonePilotUiState(
+    val phase: PhonePilotPhase = PhonePilotPhase.IDLE,
+    val goalText: String = "",
+    val searchWebGuideFirst: Boolean = true,
+    val requireStepApproval: Boolean = false,
+    val generate3dObjCompanion: Boolean = true,
+    val accessibilityConnected: Boolean = false,
+    val matchedInstalledApps: List<InstalledAppInfo> = emptyList(),
+    val missingAppQuery: String? = null,
+    val activePackage: String = "",
+    val currentStep: Int = 0,
+    val maxSteps: Int = 14,
+    val progressPercent: Int = 0,
+    val plannedSteps: List<String> = emptyList(),
+    val pendingAction: PhoneStepAction? = null,
+    val logs: List<String> = emptyList(),
+    val webGuideSummary: String = "",
+    val generatedObjMesh: GeneratedObjMesh? = null,
+    val summaryMessage: String? = null,
+    val errorMessage: String? = null
+)
+
+data class GitHubHubUiState(
+    val query: String = "",
+    val isSearching: Boolean = false,
+    val isLoadingDetails: Boolean = false,
+    val searchResults: List<GitHubRepoSummary> = emptyList(),
+    val selectedRepo: GitHubRepoDetails? = null,
+    val selectedBranch: String = "main",
+    val selectedMode: GitHubDownloadMode = GitHubDownloadMode.IMPORT_PROJECT,
+    val extensionFilter: String = "",
+    val searchError: String? = null
+)
+
 class AstraWorkspaceViewModel(
+    private val appContext: Context,
     private val repository: AstraLocalRepository,
     private val aiEngine: AiIntelligenceEngine,
     private val webResearch: WebResearchService,
+    private val gitHubService: GitHubService,
     private val prefsStore: AstraPreferencesStore
 ) : ViewModel() {
 
@@ -127,6 +195,9 @@ class AstraWorkspaceViewModel(
 
     val usageRecordsState: StateFlow<UiState<List<UsageRecord>>> =
         repository.observeUsageRecords().asUiState("usage records")
+
+    val gitHubDownloadsState: StateFlow<UiState<List<GitHubDownloadRecord>>> =
+        repository.observeGitHubDownloads().asUiState("github downloads")
 
     private val _chatState = MutableStateFlow(ChatUiSnapshot())
     val chatState: StateFlow<ChatUiSnapshot> = _chatState.asStateFlow()
@@ -201,11 +272,44 @@ class AstraWorkspaceViewModel(
     private val _transientBanner = MutableStateFlow<String?>(null)
     val transientBanner: StateFlow<String?> = _transientBanner.asStateFlow()
 
+    private val _phonePilotState = MutableStateFlow(
+        PhonePilotUiState(
+            accessibilityConnected = AstraAccessibilityService.isEnabledInSettings(appContext)
+        )
+    )
+    val phonePilotState: StateFlow<PhonePilotUiState> = _phonePilotState.asStateFlow()
+
+    private val _gitHubSearchState = MutableStateFlow(GitHubHubUiState())
+    val gitHubSearchState: StateFlow<GitHubHubUiState> = _gitHubSearchState.asStateFlow()
+
     private val _speakTextEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val speakTextEvents: SharedFlow<String> = _speakTextEvents.asSharedFlow()
 
     private var activeChatJob: Job? = null
+    private var phonePilotJob: Job? = null
+    private var pendingStepApprovalDeferred: CompletableDeferred<Boolean>? = null
     private val runningTaskJobs = mutableMapOf<String, Job>()
+    private val gitHubDownloadJobs = mutableMapOf<String, Job>()
+
+    init {
+        viewModelScope.launch {
+            AstraAccessibilityService.isConnected.collect { connected ->
+                _phonePilotState.value = _phonePilotState.value.copy(
+                    accessibilityConnected = connected || AstraAccessibilityService.isEnabledInSettings(appContext)
+                )
+            }
+        }
+        viewModelScope.launch {
+            PhonePilotNotificationBridge.stopRequested.collect {
+                stopPhoneAutomation()
+            }
+        }
+        viewModelScope.launch {
+            GitHubDownloadNotificationBridge.cancelRequested.collect { jobId ->
+                cancelGitHubDownload(jobId)
+            }
+        }
+    }
 
     fun clearBanner() {
         _transientBanner.value = null
@@ -1180,6 +1284,769 @@ class AstraWorkspaceViewModel(
         }
     }
 
+    // --- Phone Pilot & Cross-App Automation ---
+
+    fun refreshPhonePilotStatus(appQuery: String = "Prisma 3D") {
+        val enabled = AstraAccessibilityService.isEnabledInSettings(appContext)
+        val matches = AppSearchAndLauncher.findMatchingApps(appContext, appQuery)
+        _phonePilotState.value = _phonePilotState.value.copy(
+            accessibilityConnected = enabled,
+            matchedInstalledApps = matches
+        )
+    }
+
+    fun openAccessibilitySetup() {
+        AppSearchAndLauncher.openAccessibilitySettings(appContext)
+    }
+
+    fun launchInstalledApp(packageName: String) {
+        val ok = AppSearchAndLauncher.launchApp(appContext, packageName)
+        if (!ok) {
+            _transientBanner.value = "Unable to launch $packageName on this device."
+        }
+    }
+
+    fun searchPlayStoreForApp(query: String) {
+        if (query.isBlank()) return
+        val ok = AppSearchAndLauncher.openPlayStoreSearch(appContext, query)
+        if (!ok) {
+            _transientBanner.value = "Play Store or browser unavailable to search \"$query\"."
+        }
+    }
+
+    fun searchWebForQuery(query: String) {
+        if (query.isBlank()) return
+        val ok = AppSearchAndLauncher.openWebSearch(appContext, query)
+        if (!ok) {
+            _transientBanner.value = "Unable to launch browser search."
+        }
+    }
+
+    fun openObjInExternalApp(absolutePath: String) {
+        val ok = Obj3DModelGenerator.shareOrOpenIn3DApp(appContext, absolutePath)
+        if (!ok) {
+            _transientBanner.value = "No app available to open or share .obj file."
+        }
+    }
+
+    fun generateStandalone3dObj(description: String) {
+        val clean = description.trim()
+        if (clean.isBlank()) return
+        phonePilotJob?.cancel()
+        phonePilotJob = viewModelScope.launch {
+            _phonePilotState.value = _phonePilotState.value.copy(
+                phase = PhonePilotPhase.RESEARCHING,
+                goalText = clean,
+                progressPercent = 25,
+                errorMessage = null,
+                summaryMessage = null,
+                logs = listOf("Generating Wavefront .obj 3D mesh for \"$clean\"…")
+            )
+            try {
+                val rawObj = aiEngine.generateWavefrontObjMesh(clean)
+                val parsed = Obj3DModelGenerator.parseAndNormalizeObj(rawObj, clean)
+                    ?: throw IllegalStateException("Generated 3D output did not contain valid Wavefront vertices/faces.")
+                val saved = Obj3DModelGenerator.saveObjToAppFiles(appContext, parsed)
+                _phonePilotState.value = _phonePilotState.value.copy(
+                    phase = PhonePilotPhase.COMPLETED,
+                    progressPercent = 100,
+                    generatedObjMesh = saved,
+                    logs = _phonePilotState.value.logs + "Saved ${saved.fileName} (${saved.vertices.size} vertices, ${saved.faces.size} faces).",
+                    summaryMessage = "Generated 3D mesh ${saved.fileName}. Drag to inspect or tap Import / Open .OBJ in Prisma 3D."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _phonePilotState.value = _phonePilotState.value.copy(
+                    phase = PhonePilotPhase.FAILED,
+                    errorMessage = e.localizedMessage ?: "Failed to generate 3D .obj mesh."
+                )
+            }
+        }
+    }
+
+    fun approvePendingPhoneStep() {
+        pendingStepApprovalDeferred?.complete(true)
+    }
+
+    fun skipPendingPhoneStep() {
+        pendingStepApprovalDeferred?.complete(false)
+        stopPhoneAutomation()
+    }
+
+    fun stopPhoneAutomation() {
+        pendingStepApprovalDeferred?.complete(false)
+        pendingStepApprovalDeferred = null
+        phonePilotJob?.cancel()
+        phonePilotJob = null
+        PhonePilotNotificationHelper.dismiss(appContext)
+        _phonePilotState.value = _phonePilotState.value.copy(
+            phase = PhonePilotPhase.STOPPED,
+            pendingAction = null,
+            logs = _phonePilotState.value.logs + "Phone Pilot stopped by user."
+        )
+    }
+
+    fun startPhoneAutomation(
+        goal: String,
+        searchWebGuideFirst: Boolean,
+        requireStepApproval: Boolean,
+        generate3dObjCompanion: Boolean
+    ) {
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isBlank()) return
+
+        phonePilotJob?.cancel()
+        phonePilotJob = viewModelScope.launch {
+            val logs = mutableListOf<String>()
+            fun pushLog(entry: String) {
+                logs.add(entry)
+                _phonePilotState.value = _phonePilotState.value.copy(logs = logs.toList())
+            }
+
+            _phonePilotState.value = _phonePilotState.value.copy(
+                phase = PhonePilotPhase.RESEARCHING,
+                goalText = cleanGoal,
+                searchWebGuideFirst = searchWebGuideFirst,
+                requireStepApproval = requireStepApproval,
+                generate3dObjCompanion = generate3dObjCompanion,
+                progressPercent = 8,
+                currentStep = 0,
+                plannedSteps = emptyList(),
+                pendingAction = null,
+                missingAppQuery = null,
+                summaryMessage = null,
+                errorMessage = null,
+                logs = emptyList()
+            )
+
+            try {
+                pushLog("Searching installed apps and analyzing goal…")
+                val initialApps = AppSearchAndLauncher.findMatchingApps(appContext, cleanGoal)
+
+                var webSnippet = ""
+                if (searchWebGuideFirst) {
+                    pushLog("Searching live web guide for workflow steps…")
+                    val links = runCatching {
+                        webResearch.searchWebUrls("$cleanGoal step by step guide", maxResults = 2)
+                    }.getOrDefault(emptyList())
+                    val fetched = links.mapNotNull { (_, url) ->
+                        runCatching { webResearch.fetchPage(url) }.getOrNull()
+                    }
+                    if (fetched.isNotEmpty()) {
+                        webSnippet = fetched.joinToString("\n\n") { src ->
+                            "${src.title}: ${src.extractedText.take(1400)}"
+                        }
+                        pushLog("Loaded ${fetched.size} live workflow guide source(s).")
+                    } else {
+                        pushLog("No external web guide fetched; continuing with Gemini workflow intelligence.")
+                    }
+                }
+
+                val plan = aiEngine.planPhoneWorkflow(
+                    goal = cleanGoal,
+                    installedAppHints = initialApps.take(6).map { "${it.label} (${it.packageName})" },
+                    webGuideSnippet = webSnippet
+                )
+                _phonePilotState.value = _phonePilotState.value.copy(
+                    plannedSteps = plan.overviewSteps,
+                    webGuideSummary = webSnippet,
+                    progressPercent = 20
+                )
+                pushLog("Planned ${plan.overviewSteps.size} process steps. Target app: ${plan.targetAppQuery.ifBlank { "Current / System" }}.")
+
+                if (plan.is3dModelGoal && generate3dObjCompanion) {
+                    pushLog("Building companion Wavefront .obj 3D mesh for import into Prisma 3D…")
+                    val objRaw = runCatching { aiEngine.generateWavefrontObjMesh(plan.objMeshPrompt) }.getOrNull()
+                    val parsed = objRaw?.let { Obj3DModelGenerator.parseAndNormalizeObj(it, plan.objMeshPrompt) }
+                    if (parsed != null) {
+                        val saved = Obj3DModelGenerator.saveObjToAppFiles(appContext, parsed)
+                        _phonePilotState.value = _phonePilotState.value.copy(generatedObjMesh = saved)
+                        pushLog("Generated 3D .obj mesh (${saved.vertices.size} vertices, ${saved.faces.size} faces).")
+                    }
+                }
+
+                val appQuery = plan.targetAppQuery.trim()
+                val matchedApps = if (appQuery.isNotBlank()) {
+                    AppSearchAndLauncher.findMatchingApps(appContext, appQuery)
+                } else {
+                    emptyList()
+                }
+                _phonePilotState.value = _phonePilotState.value.copy(matchedInstalledApps = matchedApps)
+
+                if (appQuery.isNotBlank() && matchedApps.isEmpty()) {
+                    pushLog("App \"$appQuery\" is not installed on this device.")
+                    AppSearchAndLauncher.openPlayStoreSearch(appContext, appQuery)
+                    pushLog("Opened Play Store search for \"$appQuery\".")
+                    _phonePilotState.value = _phonePilotState.value.copy(
+                        phase = PhonePilotPhase.COMPLETED,
+                        progressPercent = 100,
+                        missingAppQuery = appQuery,
+                        summaryMessage = "\"$appQuery\" is not installed yet — Play Store search opened so you can install it. Your planned steps" +
+                            if (_phonePilotState.value.generatedObjMesh != null) " and ready-to-import 3D .obj mesh are prepared below." else " are ready below."
+                    )
+                    return@launch
+                }
+
+                val targetApp = matchedApps.firstOrNull()
+                if (targetApp != null) {
+                    _phonePilotState.value = _phonePilotState.value.copy(phase = PhonePilotPhase.LAUNCHING_APP)
+                    pushLog("Launching ${targetApp.label} (${targetApp.packageName})…")
+                    val launched = AppSearchAndLauncher.launchApp(appContext, targetApp.packageName)
+                    if (!launched) {
+                        throw IllegalStateException("Could not launch ${targetApp.label}.")
+                    }
+                    delay(1700L)
+                }
+
+                val accessService = AstraAccessibilityService.currentInstance()
+                if (accessService == null) {
+                    _phonePilotState.value = _phonePilotState.value.copy(
+                        phase = PhonePilotPhase.FAILED,
+                        accessibilityConnected = false,
+                        progressPercent = 35,
+                        errorMessage = "Accessibility Phone Control is disabled. Open Accessibility Settings and turn on 'ZOODO ASTRA Phone Pilot' so Astra can read screens and tap buttons inside ${targetApp?.label ?: "apps"}."
+                    )
+                    return@launch
+                }
+
+                _phonePilotState.value = _phonePilotState.value.copy(
+                    phase = PhonePilotPhase.OBSERVING_AND_EXECUTING,
+                    accessibilityConnected = true
+                )
+
+                val maxSteps = _phonePilotState.value.maxSteps
+                val historyActions = mutableListOf<String>()
+                var completedReason: String? = null
+
+                for (step in 1..maxSteps) {
+                    PhonePilotNotificationHelper.showProgress(
+                        context = appContext,
+                        title = "ZOODO ASTRA Phone Pilot (Step $step/$maxSteps)",
+                        detail = "Reading live screen and planning next action…",
+                        ongoing = true
+                    )
+
+                    val snapshot = accessService.readScreenSnapshot()
+                    val screenBmp = accessService.captureScreenBitmap()
+
+                    _phonePilotState.value = _phonePilotState.value.copy(
+                        currentStep = step,
+                        activePackage = snapshot.packageName
+                    )
+
+                    val action = try {
+                        aiEngine.decideNextPhoneAction(
+                            goal = cleanGoal,
+                            stepIndex = step,
+                            maxSteps = maxSteps,
+                            currentPackage = snapshot.packageName,
+                            uiNodesTree = snapshot.formattedTree,
+                            actionHistory = historyActions,
+                            webGuideSnippet = webSnippet,
+                            screenBitmap = screenBmp
+                        )
+                    } finally {
+                        screenBmp?.recycle()
+                    }
+
+                    _phonePilotState.value = _phonePilotState.value.copy(
+                        progressPercent = action.progressPercent.coerceIn(25, 98)
+                    )
+
+                    if (action.actionType == PhoneActionType.COMPLETE) {
+                        completedReason = action.reason
+                        pushLog("Completed: ${action.reason}")
+                        break
+                    }
+                    if (action.actionType == PhoneActionType.FAILED) {
+                        throw IllegalStateException(action.reason.ifBlank { "Phone automation stopped because target UI could not be progressed." })
+                    }
+
+                    if (requireStepApproval) {
+                        val deferred = CompletableDeferred<Boolean>()
+                        pendingStepApprovalDeferred = deferred
+                        _phonePilotState.value = _phonePilotState.value.copy(
+                            phase = PhonePilotPhase.WAITING_STEP_APPROVAL,
+                            pendingAction = action
+                        )
+                        PhonePilotNotificationHelper.showProgress(
+                            context = appContext,
+                            title = "Phone Pilot waiting approval (Step $step)",
+                            detail = "${action.actionType.name}: ${action.reason}",
+                            ongoing = true
+                        )
+                        val approved = deferred.await()
+                        pendingStepApprovalDeferred = null
+                        _phonePilotState.value = _phonePilotState.value.copy(
+                            phase = PhonePilotPhase.OBSERVING_AND_EXECUTING,
+                            pendingAction = null
+                        )
+                        if (!approved) {
+                            return@launch
+                        }
+                    }
+
+                    PhonePilotNotificationHelper.showProgress(
+                        context = appContext,
+                        title = "Phone Pilot • Step $step/$maxSteps",
+                        detail = "${action.actionType.name}: ${action.reason}",
+                        ongoing = true
+                    )
+
+                    val execDesc = executeSinglePhoneAction(accessService, action)
+                    historyActions.add("Step $step [${action.actionType.name}]: $execDesc — ${action.reason}")
+                    pushLog("Step $step: $execDesc (${action.reason})")
+
+                    delay(1250L)
+                }
+
+                PhonePilotNotificationHelper.showProgress(
+                    context = appContext,
+                    title = "ZOODO ASTRA Phone Pilot Complete",
+                    detail = completedReason ?: "Finished multi-step workflow.",
+                    ongoing = false
+                )
+
+                _phonePilotState.value = _phonePilotState.value.copy(
+                    phase = PhonePilotPhase.COMPLETED,
+                    progressPercent = 100,
+                    pendingAction = null,
+                    summaryMessage = completedReason ?: "Completed $maxSteps automated steps for \"$cleanGoal\"."
+                )
+
+                repository.recordUsage(
+                    modelId = "gemini-4-hydrogen",
+                    provider = "GEMINI_FIREBASE",
+                    inputTokens = 1200L,
+                    outputTokens = 400L,
+                    estimatedCostUsd = 0.0
+                )
+            } catch (e: CancellationException) {
+                PhonePilotNotificationHelper.dismiss(appContext)
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Phone automation failed", e)
+                PhonePilotNotificationHelper.dismiss(appContext)
+                _phonePilotState.value = _phonePilotState.value.copy(
+                    phase = PhonePilotPhase.FAILED,
+                    pendingAction = null,
+                    errorMessage = e.localizedMessage ?: "Phone Pilot automation failed."
+                )
+            }
+        }
+    }
+
+    private suspend fun executeSinglePhoneAction(
+        service: AstraAccessibilityService,
+        action: PhoneStepAction
+    ): String = when (action.actionType) {
+        PhoneActionType.LAUNCH_APP -> {
+            val q = action.appQuery.ifBlank { _phonePilotState.value.goalText }
+            val match = AppSearchAndLauncher.findMatchingApps(appContext, q).firstOrNull()
+            if (match != null && AppSearchAndLauncher.launchApp(appContext, match.packageName)) {
+                "Launched ${match.label}"
+            } else {
+                AppSearchAndLauncher.openPlayStoreSearch(appContext, q)
+                "Searched Play Store for $q"
+            }
+        }
+        PhoneActionType.SEARCH_STORE -> {
+            val q = action.appQuery.ifBlank { _phonePilotState.value.goalText }
+            AppSearchAndLauncher.openPlayStoreSearch(appContext, q)
+            "Opened Play Store search for $q"
+        }
+        PhoneActionType.TAP_NODE -> {
+            val idx = action.nodeIndex
+            val ok = if (idx != null) service.tapNode(idx) else false
+            if (!ok) {
+                service.tapNormalized(action.xNorm, action.yNorm)
+                "Tapped fallback (${action.xNorm}, ${action.yNorm})"
+            } else {
+                "Tapped UI element [$idx]"
+            }
+        }
+        PhoneActionType.TAP_COORDINATES -> {
+            val ok = service.tapNormalized(action.xNorm, action.yNorm)
+            if (ok) "Tapped screen (${action.xNorm}, ${action.yNorm})" else "Tap gesture cancelled"
+        }
+        PhoneActionType.SWIPE -> {
+            val ok = service.swipeNormalized(action.xNorm, action.yNorm, action.endXNorm, action.endYNorm)
+            if (ok) "Swiped (${action.xNorm},${action.yNorm}) -> (${action.endXNorm},${action.endYNorm})" else "Swipe cancelled"
+        }
+        PhoneActionType.TYPE_TEXT -> {
+            val ok = service.typeText(action.text, action.nodeIndex)
+            if (ok) "Typed \"${action.text.take(40)}\"" else "Could not find editable input"
+        }
+        PhoneActionType.SCROLL_FORWARD -> {
+            service.scrollScreen(forward = true, nodeIndex = action.nodeIndex)
+            "Scrolled forward"
+        }
+        PhoneActionType.SCROLL_BACKWARD -> {
+            service.scrollScreen(forward = false, nodeIndex = action.nodeIndex)
+            "Scrolled backward"
+        }
+        PhoneActionType.PRESS_BACK -> {
+            service.pressBack()
+            "Pressed Back"
+        }
+        PhoneActionType.PRESS_HOME -> {
+            service.pressHome()
+            "Pressed Home"
+        }
+        PhoneActionType.WAIT -> {
+            delay(1000L)
+            "Waited for UI update"
+        }
+        PhoneActionType.COMPLETE -> "Completed"
+        PhoneActionType.FAILED -> "Failed"
+    }
+
+    // --- GitHub Hub & Download Process ---
+
+    fun updateGitHubDownloadConfig(
+        branch: String? = null,
+        mode: GitHubDownloadMode? = null,
+        extensionFilter: String? = null
+    ) {
+        _gitHubSearchState.value = _gitHubSearchState.value.copy(
+            selectedBranch = branch ?: _gitHubSearchState.value.selectedBranch,
+            selectedMode = mode ?: _gitHubSearchState.value.selectedMode,
+            extensionFilter = extensionFilter ?: _gitHubSearchState.value.extensionFilter
+        )
+    }
+
+    fun saveGitHubProcessSettings(
+        token: String,
+        autoImportToProject: Boolean,
+        showNotifications: Boolean
+    ) {
+        viewModelScope.launch {
+            prefsStore.saveGitHubConfig(token, autoImportToProject, showNotifications)
+            _transientBanner.value = "GitHub download process settings saved."
+        }
+    }
+
+    fun clearGitHubToken() {
+        viewModelScope.launch {
+            prefsStore.clearGitHubToken()
+            _transientBanner.value = "GitHub token removed from device."
+        }
+    }
+
+    fun searchGitHub(queryOrUrl: String) {
+        val clean = queryOrUrl.trim()
+        if (clean.isBlank()) return
+
+        viewModelScope.launch {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                query = clean,
+                isSearching = true,
+                searchError = null
+            )
+            val token = settings.value.gitHubToken
+            try {
+                val direct = GitHubService.parseOwnerRepo(clean)
+                if (direct != null) {
+                    val details = gitHubService.fetchRepoDetails(direct.first, direct.second, token)
+                    _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                        isSearching = false,
+                        searchResults = listOf(details.summary),
+                        selectedRepo = details,
+                        selectedBranch = details.summary.defaultBranch
+                    )
+                } else {
+                    val results = gitHubService.searchRepositories(clean, token)
+                    _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                        isSearching = false,
+                        searchResults = results,
+                        searchError = if (results.isEmpty()) "No GitHub repositories found for \"$clean\"." else null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isSearching = false,
+                    searchError = e.localizedMessage ?: "GitHub search failed."
+                )
+            }
+        }
+    }
+
+    fun selectGitHubRepo(owner: String, repo: String) {
+        viewModelScope.launch {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                isLoadingDetails = true,
+                searchError = null
+            )
+            try {
+                val details = gitHubService.fetchRepoDetails(owner, repo, settings.value.gitHubToken)
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isLoadingDetails = false,
+                    selectedRepo = details,
+                    selectedBranch = details.summary.defaultBranch
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isLoadingDetails = false,
+                    searchError = e.localizedMessage ?: "Failed to load repository details."
+                )
+            }
+        }
+    }
+
+    fun startGitHubDownloadProcess(
+        owner: String,
+        repo: String,
+        branch: String,
+        mode: GitHubDownloadMode,
+        extensionFilter: String,
+        releaseAssetUrl: String? = null,
+        releaseAssetName: String? = null
+    ) {
+        val currentSettings = settings.value
+        val token = currentSettings.gitHubToken
+        val showNotifications = currentSettings.gitHubDownloadNotifications
+
+        if (mode == GitHubDownloadMode.RELEASE_ASSET && releaseAssetName?.endsWith(".apk", ignoreCase = true) == true) {
+            val openUrl = releaseAssetUrl ?: "https://github.com/$owner/$repo/releases"
+            GitHubService.openExternalUrl(appContext, openUrl)
+            _transientBanner.value = "Opened external GitHub release page for APK safety."
+            return
+        }
+
+        val initialRecord = GitHubDownloadRecord(
+            owner = owner,
+            repo = repo,
+            branchOrTag = branch.ifBlank { "main" },
+            mode = mode.name,
+            status = GitHubDownloadStatus.FETCHING_METADATA.name,
+            progressPercent = 5,
+            extensionFilter = extensionFilter.trim()
+        )
+
+        viewModelScope.launch {
+            val jobId = repository.saveGitHubDownload(initialRecord).getOrElse {
+                _transientBanner.value = it.localizedMessage ?: "Could not enqueue download."
+                return@launch
+            }
+            var record = initialRecord.copy(id = jobId)
+
+            gitHubDownloadJobs[jobId]?.cancel()
+            gitHubDownloadJobs[jobId] = viewModelScope.launch {
+                try {
+                    val downloadDir = File(appContext.filesDir, "github_downloads").apply { mkdirs() }
+                    val safeSlug = "${owner}_${repo}_${record.branchOrTag}"
+                        .replace(Regex("[^A-Za-z0-9_.-]+"), "_")
+
+                    val targetUrl: String
+                    val destFileName: String
+                    val isBinaryAsset: Boolean
+
+                    if (mode == GitHubDownloadMode.RELEASE_ASSET && !releaseAssetUrl.isNullOrBlank()) {
+                        targetUrl = releaseAssetUrl
+                        destFileName = (releaseAssetName ?: "${safeSlug}_asset")
+                            .replace(Regex("[^A-Za-z0-9_.-]+"), "_")
+                        isBinaryAsset = true
+                    } else {
+                        targetUrl = "https://api.github.com/repos/$owner/$repo/zipball/${record.branchOrTag}"
+                        destFileName = "${safeSlug}.zip"
+                        isBinaryAsset = false
+                    }
+
+                    val destFile = File(downloadDir, destFileName)
+                    record = record.copy(
+                        status = GitHubDownloadStatus.DOWNLOADING.name,
+                        progressPercent = 12
+                    )
+                    repository.saveGitHubDownload(record)
+
+                    if (showNotifications) {
+                        GitHubDownloadNotificationHelper.showProgress(
+                            context = appContext,
+                            jobId = jobId,
+                            title = "Downloading $owner/$repo",
+                            detail = "Starting ${mode.label}…",
+                            progressPercent = 12,
+                            indeterminate = true,
+                            ongoing = true
+                        )
+                    }
+
+                    gitHubService.downloadToFile(
+                        downloadUrl = targetUrl,
+                        token = token,
+                        destFile = destFile,
+                        isAssetBinary = isBinaryAsset
+                    ) { readBytes, totalBytes ->
+                        val pct = if (totalBytes > 0L) {
+                            ((readBytes * 75L) / totalBytes).toInt().coerceIn(12, 87)
+                        } else {
+                            50
+                        }
+                        record = record.copy(
+                            bytesDownloaded = readBytes,
+                            totalBytes = totalBytes,
+                            progressPercent = pct
+                        )
+                        repository.saveGitHubDownload(record)
+                        if (showNotifications) {
+                            val mb = String.format("%.2f MB", readBytes / (1024.0 * 1024.0))
+                            GitHubDownloadNotificationHelper.showProgress(
+                                context = appContext,
+                                jobId = jobId,
+                                title = "Downloading $owner/$repo",
+                                detail = "$mb downloaded",
+                                progressPercent = pct,
+                                indeterminate = totalBytes <= 0L,
+                                ongoing = true
+                            )
+                        }
+                    }
+
+                    var importedProjectId: String? = null
+                    var extractedCount = 0
+
+                    if (mode == GitHubDownloadMode.IMPORT_PROJECT) {
+                        record = record.copy(
+                            status = GitHubDownloadStatus.EXTRACTING.name,
+                            progressPercent = 90,
+                            localFilePath = destFile.absolutePath
+                        )
+                        repository.saveGitHubDownload(record)
+
+                        val extracted = gitHubService.extractSourceFilesFromZip(
+                            zipFile = destFile,
+                            extensionFilterRaw = extensionFilter
+                        )
+                        extractedCount = extracted.size
+                        val repoMeta = _gitHubSearchState.value.selectedRepo?.summary
+                        val inferredStack = gitHubService.inferProjectStack(
+                            files = extracted,
+                            primaryLanguage = repoMeta?.language
+                        )
+
+                        val projId = repository.createProject(
+                            name = "$owner/$repo",
+                            description = repoMeta?.description?.takeIf { it.isNotBlank() }
+                                ?: "Downloaded from GitHub ($owner/$repo @ ${record.branchOrTag})",
+                            instructions = "Analyze, debug, or extend source files imported from GitHub $owner/$repo (${record.branchOrTag}).",
+                            stack = inferredStack,
+                            starterCode = extracted.firstOrNull()?.content
+                        ).getOrThrow()
+
+                        extracted.drop(1).forEach { file ->
+                            repository.saveCodeFile(
+                                projectId = projId,
+                                fileName = file.relativePath,
+                                language = file.language,
+                                content = file.content
+                            )
+                        }
+                        importedProjectId = projId
+                        activeProjectIdFlow.value = projId
+                    }
+
+                    record = record.copy(
+                        status = GitHubDownloadStatus.COMPLETED.name,
+                        progressPercent = 100,
+                        localFilePath = destFile.absolutePath,
+                        importedProjectId = importedProjectId,
+                        extractedFileCount = extractedCount
+                    )
+                    repository.saveGitHubDownload(record)
+
+                    if (showNotifications) {
+                        val doneMsg = if (importedProjectId != null) {
+                            "Imported $extractedCount files into Coding Workspace."
+                        } else {
+                            "Saved ${destFile.name}."
+                        }
+                        GitHubDownloadNotificationHelper.showProgress(
+                            context = appContext,
+                            jobId = jobId,
+                            title = "GitHub Download Complete: $owner/$repo",
+                            detail = doneMsg,
+                            progressPercent = 100,
+                            indeterminate = false,
+                            ongoing = false
+                        )
+                    }
+                    _transientBanner.value = if (importedProjectId != null) {
+                        "Downloaded $owner/$repo ($extractedCount files) into Projects."
+                    } else {
+                        "Downloaded ${destFile.name}."
+                    }
+                } catch (e: CancellationException) {
+                    repository.saveGitHubDownload(
+                        record.copy(
+                            status = GitHubDownloadStatus.CANCELLED.name,
+                            errorMessage = "Cancelled by user"
+                        )
+                    )
+                    GitHubDownloadNotificationHelper.dismiss(appContext)
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "GitHub download failed", e)
+                    val msg = e.localizedMessage ?: "GitHub download failed."
+                    repository.saveGitHubDownload(
+                        record.copy(
+                            status = GitHubDownloadStatus.FAILED.name,
+                            errorMessage = msg
+                        )
+                    )
+                    if (showNotifications) {
+                        GitHubDownloadNotificationHelper.showProgress(
+                            context = appContext,
+                            jobId = jobId,
+                            title = "Download Failed: $owner/$repo",
+                            detail = msg,
+                            progressPercent = 0,
+                            indeterminate = false,
+                            ongoing = false
+                        )
+                    }
+                } finally {
+                    gitHubDownloadJobs.remove(jobId)
+                }
+            }
+        }
+    }
+
+    fun cancelGitHubDownload(jobId: String) {
+        gitHubDownloadJobs[jobId]?.cancel()
+        gitHubDownloadJobs.remove(jobId)
+        GitHubDownloadNotificationHelper.dismiss(appContext)
+    }
+
+    fun deleteGitHubDownload(record: GitHubDownloadRecord) {
+        cancelGitHubDownload(record.id)
+        viewModelScope.launch {
+            record.localFilePath?.let { runCatching { File(it).delete() } }
+            repository.deleteGitHubDownload(record.id)
+        }
+    }
+
+    fun exportGitHubDownloadToUri(localPath: String, targetUri: Uri) {
+        viewModelScope.launch {
+            val ok = GitHubService.saveFileToUri(appContext, localPath, targetUri)
+            _transientBanner.value = if (ok) {
+                "Saved archive to selected phone folder."
+            } else {
+                "Failed to save file to selected location."
+            }
+        }
+    }
+
+    fun shareGitHubDownload(localPath: String) {
+        if (!GitHubService.shareLocalFile(appContext, localPath)) {
+            _transientBanner.value = "Downloaded file not found or cannot be shared."
+        }
+    }
+
     private fun inferTaskKind(prompt: String, attachment: LoadedAttachment?): TaskKind {
         if (attachment?.bitmap != null) return TaskKind.MULTIMODAL_VISION
         val lower = prompt.lowercase()
@@ -1221,11 +2088,14 @@ class AstraWorkspaceViewModel(
             prefsStore: AstraPreferencesStore
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
-                val dao = AstraDatabase.getInstance(context.applicationContext).astraDao()
+                val appCtx = context.applicationContext
+                val dao = AstraDatabase.getInstance(appCtx).astraDao()
                 AstraWorkspaceViewModel(
+                    appContext = appCtx,
                     repository = AstraLocalRepository(dao),
                     aiEngine = AiIntelligenceEngine(),
                     webResearch = WebResearchService(),
+                    gitHubService = GitHubService(),
                     prefsStore = prefsStore
                 )
             }

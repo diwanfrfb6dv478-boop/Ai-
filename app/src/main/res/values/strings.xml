@@ -16,4 +16,7 @@
     <string name="cd_attach_file">Attach document</string>
     <string name="cd_send_message">Send message</string>
     <string name="cd_stop_generation">Stop generation</string>
+    <string name="cd_phone_pilot">Phone Pilot automation</string>
+    <string name="accessibility_service_label">ZOODO ASTRA Phone Pilot</string>
+    <string name="accessibility_service_description">Lets ZOODO ASTRA AI read active app screens and perform taps, swipes, and text entry you request—such as opening Prisma 3D or automating multi-step phone workflows.</string>
 </resources>

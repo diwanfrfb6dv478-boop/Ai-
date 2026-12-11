@@ -14,6 +14,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 
@@ -163,6 +165,26 @@ data class UsageRecordEntity(
     val updatedAtMillis: Long
 )
 
+@Entity(tableName = "github_downloads")
+data class GitHubDownloadEntity(
+    @PrimaryKey val id: String,
+    val owner: String,
+    val repo: String,
+    val branchOrTag: String,
+    val mode: String,
+    val status: String,
+    val progressPercent: Int,
+    val bytesDownloaded: Long,
+    val totalBytes: Long,
+    val localFilePath: String?,
+    val importedProjectId: String?,
+    val extractedFileCount: Int,
+    val extensionFilter: String,
+    val errorMessage: String?,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long
+)
+
 @Dao
 interface AstraDao {
     // Conversations
@@ -265,6 +287,19 @@ interface AstraDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertUsageRecord(entity: UsageRecordEntity)
+
+    // GitHub Downloads
+    @Query("SELECT * FROM github_downloads ORDER BY updatedAtMillis DESC")
+    fun observeGitHubDownloads(): Flow<List<GitHubDownloadEntity>>
+
+    @Query("SELECT * FROM github_downloads WHERE id = :id LIMIT 1")
+    suspend fun getGitHubDownload(id: String): GitHubDownloadEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGitHubDownload(entity: GitHubDownloadEntity)
+
+    @Query("DELETE FROM github_downloads WHERE id = :id")
+    suspend fun deleteGitHubDownload(id: String)
 }
 
 @Database(
@@ -276,9 +311,10 @@ interface AstraDao {
         MemoryEntity::class,
         AgentTaskEntity::class,
         ResearchReportEntity::class,
-        UsageRecordEntity::class
+        UsageRecordEntity::class,
+        GitHubDownloadEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(AstraRoomConverters::class)
@@ -289,13 +325,44 @@ abstract class AstraDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AstraDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `github_downloads` (
+                        `id` TEXT NOT NULL,
+                        `owner` TEXT NOT NULL,
+                        `repo` TEXT NOT NULL,
+                        `branchOrTag` TEXT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `progressPercent` INTEGER NOT NULL,
+                        `bytesDownloaded` INTEGER NOT NULL,
+                        `totalBytes` INTEGER NOT NULL,
+                        `localFilePath` TEXT,
+                        `importedProjectId` TEXT,
+                        `extractedFileCount` INTEGER NOT NULL,
+                        `extensionFilter` TEXT NOT NULL,
+                        `errorMessage` TEXT,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AstraDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AstraDatabase::class.java,
                     "zoodo_astra_workspace.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

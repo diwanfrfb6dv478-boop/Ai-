@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -100,7 +101,8 @@ fun ProjectsScreen(
     onUpdateProgress: (projectId: String, progress: Long) -> Unit,
     onDeleteProject: (String) -> Unit,
     onOpenProjectChat: (String) -> Unit,
-    onOpenCodingWorkspace: (String) -> Unit
+    onOpenCodingWorkspace: (String) -> Unit,
+    onOpenGitHubHub: () -> Unit = {}
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
 
@@ -136,14 +138,25 @@ fun ProjectsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Button(
-                        onClick = { showCreateDialog = true },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.testTag("projects_create_button")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("New")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onOpenGitHubHub,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("projects_github_button")
+                        ) {
+                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("GitHub")
+                        }
+                        Button(
+                            onClick = { showCreateDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("projects_create_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New")
+                        }
                     }
                 }
             }
