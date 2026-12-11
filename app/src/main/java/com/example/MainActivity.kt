@@ -70,6 +70,7 @@ import com.example.ui.screens.ResearchCenterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.ZoodoAstraTheme
 import com.example.ui.viewmodel.AstraWorkspaceViewModel
+import com.example.ui.viewmodel.GitHubHubTab
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
@@ -469,6 +470,15 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
                                     viewModel.deleteCodeFile(fileId)
                                 },
                                 onRunCodingAction = viewModel::runCodingAction,
+                                onPushToGitHub = { projectName, fName, content, goToActions ->
+                                    viewModel.preparePushFromCodingWorkspace(
+                                        projectName = projectName,
+                                        filePath = fName,
+                                        fileContent = content,
+                                        targetTab = if (goToActions) GitHubHubTab.ACTIONS else GitHubHubTab.REQUESTS
+                                    )
+                                    navController.navigate(AstraRoutes.GITHUB_HUB)
+                                },
                                 onNotice = { msg ->
                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                 }
@@ -535,6 +545,7 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
                                 downloadsState = gitHubDownloadsState,
                                 settings = settings,
                                 onBack = { navController.popBackStack() },
+                                onSelectTab = viewModel::setGitHubHubTab,
                                 onSearch = viewModel::searchGitHub,
                                 onSelectRepo = viewModel::selectGitHubRepo,
                                 onUpdateConfig = viewModel::updateGitHubDownloadConfig,
@@ -548,7 +559,13 @@ private fun AstraWorkspaceShell(prefsStore: AstraPreferencesStore) {
                                 onOpenImportedProject = { projId ->
                                     viewModel.selectActiveProject(projId)
                                     navController.navigate(AstraRoutes.CODING)
-                                }
+                                },
+                                onRefreshRequestsAndActions = viewModel::refreshRepoRequestsAndActions,
+                                onPushAndOptionalPr = viewModel::pushToRepoAndOptionalPr,
+                                onCreatePrOnly = viewModel::createPullRequestOnly,
+                                onTriggerWorkflow = viewModel::triggerGitHubWorkflow,
+                                onManageRun = viewModel::rerunOrCancelGitHubRun,
+                                onOpenExternalUrl = viewModel::openExternalGitHubUrl
                             )
                         }
                     }

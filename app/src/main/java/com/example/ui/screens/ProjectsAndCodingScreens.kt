@@ -32,10 +32,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Science
@@ -384,6 +386,7 @@ fun CodingWorkspaceScreen(
     onCreateProjectAndSave: (projectName: String, stack: ProjectStack, fileName: String, language: String, content: String) -> Unit,
     onDeleteFile: (fileId: String) -> Unit,
     onRunCodingAction: (action: String, language: String, fileName: String, code: String, instruction: String) -> Unit,
+    onPushToGitHub: (projectName: String, fileName: String, content: String, goToActions: Boolean) -> Unit = { _, _, _, _ -> },
     onNotice: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -592,21 +595,61 @@ fun CodingWorkspaceScreen(
             }
         }
 
-        // Language Picker
-        Box {
-            OutlinedButton(onClick = { showLangMenu = true }, shape = RoundedCornerShape(12.dp)) {
-                Text("Language: $language")
-            }
-            DropdownMenu(expanded = showLangMenu, onDismissRequest = { showLangMenu = false }) {
-                SUPPORTED_CODE_LANGUAGES.forEach { lang ->
-                    DropdownMenuItem(
-                        text = { Text(lang) },
-                        onClick = {
-                            language = lang
-                            showLangMenu = false
-                        }
-                    )
+        // Language Picker & GitHub Push / Actions Shortcuts
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                OutlinedButton(
+                    onClick = { showLangMenu = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Language: $language")
                 }
+                DropdownMenu(expanded = showLangMenu, onDismissRequest = { showLangMenu = false }) {
+                    SUPPORTED_CODE_LANGUAGES.forEach { lang ->
+                        DropdownMenuItem(
+                            text = { Text(lang) },
+                            onClick = {
+                                language = lang
+                                showLangMenu = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onPushToGitHub(project?.name.orEmpty(), fileName, codeText, false)
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("coding_push_github_pr_button")
+            ) {
+                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Push / PR")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onPushToGitHub(project?.name.orEmpty(), fileName, codeText, true)
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("coding_push_github_actions_button")
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Actions")
             }
         }
 

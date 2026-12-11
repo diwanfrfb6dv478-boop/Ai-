@@ -47,9 +47,13 @@ import com.example.core.device.Obj3DModelGenerator
 import com.example.core.device.PhonePilotNotificationBridge
 import com.example.core.device.PhonePilotNotificationHelper
 import com.example.core.tools.FetchedWebSource
+import com.example.core.tools.GitHubPullRequest
+import com.example.core.tools.GitHubPushResult
 import com.example.core.tools.GitHubRepoDetails
 import com.example.core.tools.GitHubRepoSummary
 import com.example.core.tools.GitHubService
+import com.example.core.tools.GitHubWorkflowInfo
+import com.example.core.tools.GitHubWorkflowRun
 import com.example.core.tools.LoadedAttachment
 import com.example.core.tools.WebResearchService
 import com.example.ui.theme.AstraThemeMode
@@ -137,16 +141,34 @@ data class PhonePilotUiState(
     val errorMessage: String? = null
 )
 
+enum class GitHubHubTab(val label: String) {
+    DOWNLOAD("Download"),
+    REQUESTS("Push & Requests"),
+    ACTIONS("Actions")
+}
+
 data class GitHubHubUiState(
+    val activeTab: GitHubHubTab = GitHubHubTab.DOWNLOAD,
     val query: String = "",
     val isSearching: Boolean = false,
     val isLoadingDetails: Boolean = false,
+    val isLoadingRequestsOrActions: Boolean = false,
+    val isPushBusy: Boolean = false,
     val searchResults: List<GitHubRepoSummary> = emptyList(),
     val selectedRepo: GitHubRepoDetails? = null,
     val selectedBranch: String = "main",
     val selectedMode: GitHubDownloadMode = GitHubDownloadMode.IMPORT_PROJECT,
     val extensionFilter: String = "",
-    val searchError: String? = null
+    val pullRequests: List<GitHubPullRequest> = emptyList(),
+    val workflows: List<GitHubWorkflowInfo> = emptyList(),
+    val workflowRuns: List<GitHubWorkflowRun> = emptyList(),
+    val lastPushResult: GitHubPushResult? = null,
+    val lastCreatedPr: GitHubPullRequest? = null,
+    val pushDraftOwnerRepo: String = "",
+    val pushDraftFilePath: String = "",
+    val pushDraftContent: String = "",
+    val searchError: String? = null,
+    val requestOrActionMessage: String? = null
 )
 
 class AstraWorkspaceViewModel(
@@ -1755,6 +1777,7 @@ class AstraWorkspaceViewModel(
                         selectedRepo = details,
                         selectedBranch = details.summary.defaultBranch
                     )
+                    refreshRepoRequestsAndActions(direct.first, direct.second)
                 } else {
                     val results = gitHubService.searchRepositories(clean, token)
                     _gitHubSearchState.value = _gitHubSearchState.value.copy(
@@ -1787,6 +1810,7 @@ class AstraWorkspaceViewModel(
                     selectedRepo = details,
                     selectedBranch = details.summary.defaultBranch
                 )
+                refreshRepoRequestsAndActions(owner, repo)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2044,6 +2068,255 @@ class AstraWorkspaceViewModel(
     fun shareGitHubDownload(localPath: String) {
         if (!GitHubService.shareLocalFile(appContext, localPath)) {
             _transientBanner.value = "Downloaded file not found or cannot be shared."
+        }
+    }
+
+    fun setGitHubHubTab(tab: GitHubHubTab) {
+        _gitHubSearchState.value = _gitHubSearchState.value.copy(activeTab = tab)
+        val repo = _gitHubSearchState.value.selectedRepo?.summary
+        if (repo != null && (tab == GitHubHubTab.REQUESTS || tab == GitHubHubTab.ACTIONS)) {
+            refreshRepoRequestsAndActions(repo.owner, repo.name)
+        }
+    }
+
+    fun preparePushFromCodingWorkspace(
+        projectName: String,
+        filePath: String,
+        fileContent: String,
+        targetTab: GitHubHubTab = GitHubHubTab.REQUESTS
+    ) {
+        val parsed = GitHubService.parseOwnerRepo(projectName)
+        _gitHubSearchState.value = _gitHubSearchState.value.copy(
+            activeTab = targetTab,
+            pushDraftOwnerRepo = parsed?.let { "${it.first}/${it.second}" }
+                ?: _gitHubSearchState.value.selectedRepo?.summary?.fullName.orEmpty(),
+            pushDraftFilePath = filePath,
+            pushDraftContent = fileContent,
+            requestOrActionMessage = null
+        )
+        if (parsed != null) {
+            selectGitHubRepo(parsed.first, parsed.second)
+        }
+    }
+
+    fun refreshRepoRequestsAndActions(owner: String, repo: String) {
+        viewModelScope.launch {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                isLoadingRequestsOrActions = true,
+                requestOrActionMessage = null
+            )
+            val token = settings.value.gitHubToken
+            try {
+                val prs = runCatching { gitHubService.listPullRequests(owner, repo, token) }
+                    .getOrDefault(emptyList())
+                val (workflows, runs) = runCatching { gitHubService.listWorkflowsAndRuns(owner, repo, token) }
+                    .getOrDefault(emptyList<GitHubWorkflowInfo>() to emptyList())
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isLoadingRequestsOrActions = false,
+                    pullRequests = prs,
+                    workflows = workflows,
+                    workflowRuns = runs
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isLoadingRequestsOrActions = false,
+                    requestOrActionMessage = e.localizedMessage ?: "Unable to fetch requests or actions."
+                )
+            }
+        }
+    }
+
+    fun pushToRepoAndOptionalPr(
+        ownerRepoRaw: String,
+        targetBranch: String,
+        baseBranch: String,
+        filePath: String,
+        fileContent: String,
+        commitMessage: String,
+        createPullRequest: Boolean,
+        prTitle: String,
+        prBody: String
+    ) {
+        val parsed = GitHubService.parseOwnerRepo(ownerRepoRaw)
+            ?: _gitHubSearchState.value.selectedRepo?.summary?.let { it.owner to it.name }
+        if (parsed == null) {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                requestOrActionMessage = "Enter a valid GitHub repository (owner/repo or URL) first."
+            )
+            return
+        }
+        val (owner, repo) = parsed
+        val token = settings.value.gitHubToken
+
+        viewModelScope.launch {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                isPushBusy = true,
+                requestOrActionMessage = null,
+                lastPushResult = null,
+                lastCreatedPr = null
+            )
+            try {
+                val cleanTarget = targetBranch.trim().ifBlank { baseBranch.ifBlank { "main" } }
+                val cleanBase = baseBranch.trim().ifBlank { "main" }
+
+                if (cleanTarget != cleanBase) {
+                    gitHubService.createBranchIfMissing(
+                        owner = owner,
+                        repo = repo,
+                        newBranch = cleanTarget,
+                        baseBranch = cleanBase,
+                        token = token
+                    )
+                }
+
+                val pushRes = gitHubService.pushFileToRepo(
+                    owner = owner,
+                    repo = repo,
+                    branch = cleanTarget,
+                    filePath = filePath,
+                    fileContent = fileContent,
+                    commitMessage = commitMessage,
+                    token = token
+                )
+
+                var createdPr: GitHubPullRequest? = null
+                if (createPullRequest && cleanTarget != cleanBase) {
+                    createdPr = gitHubService.createPullRequest(
+                        owner = owner,
+                        repo = repo,
+                        title = prTitle.ifBlank { commitMessage.ifBlank { "Update $filePath" } },
+                        bodyText = prBody.ifBlank { "Pushed from ZOODO ASTRA AI ($cleanTarget -> $cleanBase)." },
+                        headBranch = cleanTarget,
+                        baseBranch = cleanBase,
+                        token = token
+                    )
+                }
+
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isPushBusy = false,
+                    lastPushResult = pushRes,
+                    lastCreatedPr = createdPr,
+                    requestOrActionMessage = if (createdPr != null) {
+                        "Pushed ${pushRes.path} (${pushRes.commitSha}) and opened PR #${createdPr.number}."
+                    } else {
+                        "Pushed ${pushRes.path} to ${pushRes.branch} (commit ${pushRes.commitSha})."
+                    }
+                )
+                refreshRepoRequestsAndActions(owner, repo)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isPushBusy = false,
+                    requestOrActionMessage = e.localizedMessage ?: "GitHub push failed."
+                )
+            }
+        }
+    }
+
+    fun createPullRequestOnly(
+        ownerRepoRaw: String,
+        headBranch: String,
+        baseBranch: String,
+        title: String,
+        bodyText: String
+    ) {
+        val parsed = GitHubService.parseOwnerRepo(ownerRepoRaw)
+            ?: _gitHubSearchState.value.selectedRepo?.summary?.let { it.owner to it.name }
+        if (parsed == null) {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                requestOrActionMessage = "Select or enter a valid GitHub repository first."
+            )
+            return
+        }
+        val (owner, repo) = parsed
+        val token = settings.value.gitHubToken
+
+        viewModelScope.launch {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                isPushBusy = true,
+                requestOrActionMessage = null
+            )
+            try {
+                val pr = gitHubService.createPullRequest(
+                    owner = owner,
+                    repo = repo,
+                    title = title,
+                    bodyText = bodyText,
+                    headBranch = headBranch,
+                    baseBranch = baseBranch,
+                    token = token
+                )
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isPushBusy = false,
+                    lastCreatedPr = pr,
+                    requestOrActionMessage = "Created Pull Request #${pr.number}: ${pr.title}"
+                )
+                refreshRepoRequestsAndActions(owner, repo)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isPushBusy = false,
+                    requestOrActionMessage = e.localizedMessage ?: "Could not create Pull Request."
+                )
+            }
+        }
+    }
+
+    fun triggerGitHubWorkflow(owner: String, repo: String, workflowId: Long, ref: String) {
+        viewModelScope.launch {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                isLoadingRequestsOrActions = true,
+                requestOrActionMessage = null
+            )
+            try {
+                gitHubService.triggerWorkflowDispatch(owner, repo, workflowId, ref, settings.value.gitHubToken)
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    requestOrActionMessage = "Triggered workflow dispatch on branch '$ref'."
+                )
+                delay(1500L)
+                refreshRepoRequestsAndActions(owner, repo)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isLoadingRequestsOrActions = false,
+                    requestOrActionMessage = e.localizedMessage ?: "Failed to trigger workflow."
+                )
+            }
+        }
+    }
+
+    fun rerunOrCancelGitHubRun(owner: String, repo: String, runId: Long, cancel: Boolean) {
+        viewModelScope.launch {
+            _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                isLoadingRequestsOrActions = true,
+                requestOrActionMessage = null
+            )
+            try {
+                gitHubService.manageWorkflowRun(owner, repo, runId, cancel, settings.value.gitHubToken)
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    requestOrActionMessage = if (cancel) "Requested run cancellation." else "Requested workflow re-run."
+                )
+                delay(1200L)
+                refreshRepoRequestsAndActions(owner, repo)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _gitHubSearchState.value = _gitHubSearchState.value.copy(
+                    isLoadingRequestsOrActions = false,
+                    requestOrActionMessage = e.localizedMessage ?: "Workflow run action failed."
+                )
+            }
+        }
+    }
+
+    fun openExternalGitHubUrl(url: String) {
+        if (!GitHubService.openExternalUrl(appContext, url)) {
+            _transientBanner.value = "Unable to open browser for GitHub page."
         }
     }
 

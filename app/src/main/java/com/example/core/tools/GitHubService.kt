@@ -9,10 +9,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import android.util.Base64
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -58,6 +61,44 @@ data class ExtractedRepoFile(
     val fileName: String,
     val language: String,
     val content: String
+)
+
+data class GitHubPullRequest(
+    val number: Int,
+    val title: String,
+    val state: String,
+    val headRef: String,
+    val baseRef: String,
+    val author: String,
+    val htmlUrl: String,
+    val updatedAt: String
+)
+
+data class GitHubWorkflowInfo(
+    val id: Long,
+    val name: String,
+    val path: String,
+    val state: String,
+    val htmlUrl: String
+)
+
+data class GitHubWorkflowRun(
+    val id: Long,
+    val name: String,
+    val status: String,
+    val conclusion: String,
+    val branch: String,
+    val event: String,
+    val runNumber: Int,
+    val htmlUrl: String,
+    val createdAt: String
+)
+
+data class GitHubPushResult(
+    val path: String,
+    val branch: String,
+    val commitSha: String,
+    val commitHtmlUrl: String
 )
 
 class GitHubService {
@@ -263,6 +304,290 @@ class GitHubService {
             paths.any { it.endsWith(".ts") || it.endsWith(".tsx") || it.endsWith(".js") || it.endsWith("package.json") } ||
                 langLower in listOf("typescript", "javascript", "html", "css") -> ProjectStack.WEB
             else -> ProjectStack.GENERAL
+        }
+    }
+
+    // --- Push, Pull Requests & GitHub Actions ---
+
+    suspend fun createBranchIfMissing(
+        owner: String,
+        repo: String,
+        newBranch: String,
+        baseBranch: String,
+        token: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val cleanNew = newBranch.trim()
+        val cleanBase = baseBranch.trim().ifBlank { "main" }
+        if (cleanNew.isBlank() || cleanNew == cleanBase) return@withContext
+        if (token.isBlank()) throw IllegalStateException("GitHub Personal Access Token required to create branches.")
+
+        // Check if branch already exists
+        val checkReq = buildApiRequest("https://api.github.com/repos/$owner/$repo/git/ref/heads/$cleanNew", token)
+        val exists = client.newCall(checkReq).execute().use { it.isSuccessful }
+        if (exists) return@withContext
+
+        // Get base branch SHA
+        val baseReq = buildApiRequest("https://api.github.com/repos/$owner/$repo/git/ref/heads/$cleanBase", token)
+        val baseSha = client.newCall(baseReq).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException(parseGitHubError(resp.code, body))
+            JSONObject(body).getJSONObject("object").getString("sha")
+        }
+
+        val payload = JSONObject()
+            .put("ref", "refs/heads/$cleanNew")
+            .put("sha", baseSha)
+            .toString()
+            .toRequestBody("application/json".toMediaType())
+
+        val createReq = Request.Builder()
+            .url("https://api.github.com/repos/$owner/$repo/git/refs")
+            .header("Accept", "application/vnd.github+json")
+            .header("Authorization", "Bearer ${token.trim()}")
+            .header("User-Agent", "ZoodoAstraAI/1.0 Android")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .post(payload)
+            .build()
+
+        client.newCall(createReq).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful && resp.code != 422) {
+                throw IllegalStateException(parseGitHubError(resp.code, body))
+            }
+        }
+    }
+
+    suspend fun pushFileToRepo(
+        owner: String,
+        repo: String,
+        branch: String,
+        filePath: String,
+        fileContent: String,
+        commitMessage: String,
+        token: String
+    ): GitHubPushResult = withContext(Dispatchers.IO) {
+        if (token.isBlank()) {
+            throw IllegalStateException("Add a GitHub Personal Access Token (with repo scope) in GitHub Download Hub settings to push files.")
+        }
+        val cleanPath = filePath.trim().trimStart('/')
+        require(cleanPath.isNotBlank()) { "Target file path cannot be empty." }
+
+        val encodedPath = cleanPath.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        val contentsUrl = "https://api.github.com/repos/$owner/$repo/contents/$encodedPath"
+
+        // Fetch existing SHA if file already exists on this branch
+        val existingSha = runCatching {
+            val getReq = buildApiRequest("$contentsUrl?ref=${URLEncoder.encode(branch, "UTF-8")}", token)
+            client.newCall(getReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    JSONObject(resp.body?.string().orEmpty()).optString("sha").takeIf { it.isNotBlank() }
+                } else null
+            }
+        }.getOrNull()
+
+        val encodedBase64 = Base64.encodeToString(fileContent.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val payload = JSONObject().apply {
+            put("message", commitMessage.trim().ifBlank { "Update $cleanPath via ZOODO ASTRA AI" })
+            put("content", encodedBase64)
+            put("branch", branch.trim().ifBlank { "main" })
+            if (!existingSha.isNullOrBlank()) put("sha", existingSha)
+        }.toString().toRequestBody("application/json".toMediaType())
+
+        val putReq = Request.Builder()
+            .url(contentsUrl)
+            .header("Accept", "application/vnd.github+json")
+            .header("Authorization", "Bearer ${token.trim()}")
+            .header("User-Agent", "ZoodoAstraAI/1.0 Android")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .put(payload)
+            .build()
+
+        client.newCall(putReq).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException(parseGitHubError(resp.code, body))
+            }
+            val commitObj = JSONObject(body).optJSONObject("commit")
+            GitHubPushResult(
+                path = cleanPath,
+                branch = branch,
+                commitSha = commitObj?.optString("sha").orEmpty().take(10),
+                commitHtmlUrl = commitObj?.optString("html_url")
+                    ?: "https://github.com/$owner/$repo/blob/$branch/$cleanPath"
+            )
+        }
+    }
+
+    suspend fun listPullRequests(
+        owner: String,
+        repo: String,
+        token: String = ""
+    ): List<GitHubPullRequest> = withContext(Dispatchers.IO) {
+        val url = "https://api.github.com/repos/$owner/$repo/pulls?state=all&per_page=15"
+        client.newCall(buildApiRequest(url, token)).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException(parseGitHubError(resp.code, body))
+            val arr = JSONArray(body)
+            (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                GitHubPullRequest(
+                    number = obj.optInt("number"),
+                    title = obj.optString("title", "Pull Request"),
+                    state = obj.optString("state", "open"),
+                    headRef = obj.optJSONObject("head")?.optString("ref").orEmpty(),
+                    baseRef = obj.optJSONObject("base")?.optString("ref").orEmpty(),
+                    author = obj.optJSONObject("user")?.optString("login").orEmpty(),
+                    htmlUrl = obj.optString("html_url"),
+                    updatedAt = obj.optString("updated_at").take(10)
+                )
+            }
+        }
+    }
+
+    suspend fun createPullRequest(
+        owner: String,
+        repo: String,
+        title: String,
+        bodyText: String,
+        headBranch: String,
+        baseBranch: String,
+        token: String
+    ): GitHubPullRequest = withContext(Dispatchers.IO) {
+        if (token.isBlank()) {
+            throw IllegalStateException("GitHub Personal Access Token required to create a Pull Request.")
+        }
+        val payload = JSONObject().apply {
+            put("title", title.trim().ifBlank { "Changes from $headBranch" })
+            put("body", bodyText.trim())
+            put("head", headBranch.trim())
+            put("base", baseBranch.trim().ifBlank { "main" })
+        }.toString().toRequestBody("application/json".toMediaType())
+
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/$owner/$repo/pulls")
+            .header("Accept", "application/vnd.github+json")
+            .header("Authorization", "Bearer ${token.trim()}")
+            .header("User-Agent", "ZoodoAstraAI/1.0 Android")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .post(payload)
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException(parseGitHubError(resp.code, body))
+            val obj = JSONObject(body)
+            GitHubPullRequest(
+                number = obj.optInt("number"),
+                title = obj.optString("title"),
+                state = obj.optString("state", "open"),
+                headRef = obj.optJSONObject("head")?.optString("ref").orEmpty(),
+                baseRef = obj.optJSONObject("base")?.optString("ref").orEmpty(),
+                author = obj.optJSONObject("user")?.optString("login").orEmpty(),
+                htmlUrl = obj.optString("html_url"),
+                updatedAt = obj.optString("updated_at").take(10)
+            )
+        }
+    }
+
+    suspend fun listWorkflowsAndRuns(
+        owner: String,
+        repo: String,
+        token: String = ""
+    ): Pair<List<GitHubWorkflowInfo>, List<GitHubWorkflowRun>> = withContext(Dispatchers.IO) {
+        val workflowsUrl = "https://api.github.com/repos/$owner/$repo/actions/workflows?per_page=15"
+        val workflows = runCatching {
+            client.newCall(buildApiRequest(workflowsUrl, token)).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("workflows") ?: JSONArray()
+                (0 until arr.length()).mapNotNull { idx ->
+                    val w = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    GitHubWorkflowInfo(
+                        id = w.optLong("id"),
+                        name = w.optString("name", "Workflow"),
+                        path = w.optString("path"),
+                        state = w.optString("state", "active"),
+                        htmlUrl = w.optString("html_url", "https://github.com/$owner/$repo/actions")
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        val runsUrl = "https://api.github.com/repos/$owner/$repo/actions/runs?per_page=15"
+        val runs = client.newCall(buildApiRequest(runsUrl, token)).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException(parseGitHubError(resp.code, body))
+            val arr = JSONObject(body).optJSONArray("workflow_runs") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { idx ->
+                val r = arr.optJSONObject(idx) ?: return@mapNotNull null
+                GitHubWorkflowRun(
+                    id = r.optLong("id"),
+                    name = r.optString("name", "Run"),
+                    status = r.optString("status", "unknown"),
+                    conclusion = r.optString("conclusion").takeIf { it != "null" && it.isNotBlank() } ?: "pending",
+                    branch = r.optString("head_branch"),
+                    event = r.optString("event"),
+                    runNumber = r.optInt("run_number"),
+                    htmlUrl = r.optString("html_url", "https://github.com/$owner/$repo/actions"),
+                    createdAt = r.optString("created_at").take(10)
+                )
+            }
+        }
+        workflows to runs
+    }
+
+    suspend fun triggerWorkflowDispatch(
+        owner: String,
+        repo: String,
+        workflowId: Long,
+        ref: String,
+        token: String
+    ): Unit = withContext(Dispatchers.IO) {
+        if (token.isBlank()) {
+            throw IllegalStateException("GitHub Personal Access Token (workflow scope) required to trigger GitHub Actions.")
+        }
+        val payload = JSONObject()
+            .put("ref", ref.trim().ifBlank { "main" })
+            .toString()
+            .toRequestBody("application/json".toMediaType())
+
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/$owner/$repo/actions/workflows/$workflowId/dispatches")
+            .header("Accept", "application/vnd.github+json")
+            .header("Authorization", "Bearer ${token.trim()}")
+            .header("User-Agent", "ZoodoAstraAI/1.0 Android")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .post(payload)
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException(parseGitHubError(resp.code, body))
+        }
+    }
+
+    suspend fun manageWorkflowRun(
+        owner: String,
+        repo: String,
+        runId: Long,
+        cancelInsteadOfRerun: Boolean,
+        token: String
+    ): Unit = withContext(Dispatchers.IO) {
+        if (token.isBlank()) {
+            throw IllegalStateException("GitHub Personal Access Token required to manage workflow runs.")
+        }
+        val actionSuffix = if (cancelInsteadOfRerun) "cancel" else "rerun"
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/$owner/$repo/actions/runs/$runId/$actionSuffix")
+            .header("Accept", "application/vnd.github+json")
+            .header("Authorization", "Bearer ${token.trim()}")
+            .header("User-Agent", "ZoodoAstraAI/1.0 Android")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .post("".toRequestBody("application/json".toMediaType()))
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException(parseGitHubError(resp.code, body))
         }
     }
 

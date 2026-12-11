@@ -4,7 +4,13 @@ import com.example.core.ai.ModelRegistry
 import com.example.core.ai.ProviderType
 import com.example.core.ai.TaskKind
 import com.example.core.device.Obj3DModelGenerator
+import com.example.core.tools.GitHubPullRequest
+import com.example.core.tools.GitHubPushResult
 import com.example.core.tools.GitHubService
+import com.example.core.tools.GitHubWorkflowInfo
+import com.example.core.tools.GitHubWorkflowRun
+import com.example.ui.viewmodel.GitHubHubTab
+import com.example.ui.viewmodel.GitHubHubUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -71,5 +77,28 @@ class ExampleUnitTest {
 
         assertEquals("Kotlin", GitHubService.detectLanguage("MainActivity.kt"))
         assertEquals("3D OBJ", GitHubService.detectLanguage("car.obj"))
+    }
+
+    @Test
+    fun `github hub state holds push pr and actions models`() {
+        val push = GitHubPushResult("src/Main.kt", "astra-update", "abc1234", "https://github.com/o/r/commit/abc1234")
+        val pr = GitHubPullRequest(12, "Update Main.kt", "open", "astra-update", "main", "dev", "https://github.com/o/r/pull/12", "2026-01-01")
+        val wf = GitHubWorkflowInfo(100L, "Android CI", ".github/workflows/ci.yml", "active", "https://github.com/o/r/actions")
+        val run = GitHubWorkflowRun(200L, "Android CI", "completed", "success", "main", "workflow_dispatch", 5, "https://github.com/o/r/actions/runs/200", "2026-01-01")
+
+        val state = GitHubHubUiState(
+            activeTab = GitHubHubTab.REQUESTS,
+            pullRequests = listOf(pr),
+            workflows = listOf(wf),
+            workflowRuns = listOf(run),
+            lastPushResult = push,
+            lastCreatedPr = pr
+        )
+
+        assertEquals(GitHubHubTab.REQUESTS, state.activeTab)
+        assertEquals("Push & Requests", GitHubHubTab.REQUESTS.label)
+        assertEquals("Actions", GitHubHubTab.ACTIONS.label)
+        assertEquals(12, state.lastCreatedPr?.number)
+        assertEquals("success", state.workflowRuns.first().conclusion)
     }
 }
