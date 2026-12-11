@@ -1,0 +1,196 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and workspace metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User email address" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Persistent multi-turn AI chat conversation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "title": { "type": "string", "description": "Conversation title" },
+        "modelId": { "type": "string", "description": "Assigned model ID" },
+        "projectId": { "type": "string", "description": "Optional linked project ID" },
+        "lastMessagePreview": { "type": "string", "description": "Latest message snippet" },
+        "messageCount": { "type": "integer", "description": "Total message count" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "title", "modelId", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a conversation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "conversationId": { "type": "string", "description": "Parent conversation ID" },
+        "role": { "type": "string", "enum": ["USER", "MODEL", "SYSTEM"], "description": "Message author role" },
+        "content": { "type": "string", "description": "Markdown message content" },
+        "modelId": { "type": "string", "description": "Model used for this reply" },
+        "attachmentName": { "type": "string", "description": "Optional attached file or image name" },
+        "attachmentMime": { "type": "string", "description": "Optional attached MIME type" },
+        "pipelineSteps": { "type": "array", "description": "Structured task progress steps" },
+        "estimatedTokens": { "type": "integer", "description": "Estimated tokens for this message" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "conversationId", "role", "content", "estimatedTokens", "createdAt", "updatedAt"]
+    },
+    "ProjectWorkspace": {
+      "title": "ProjectWorkspace",
+      "description": "Persistent AI workspace project with instructions and progress.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "name": { "type": "string", "description": "Project name" },
+        "description": { "type": "string", "description": "Project summary" },
+        "instructions": { "type": "string", "description": "System/project instructions" },
+        "stack": { "type": "string", "enum": ["ANDROID", "WEB", "ROBLOX", "GAME", "PYTHON", "GENERAL"], "description": "Target development stack" },
+        "progressPercent": { "type": "integer", "description": "Completion percentage 0-100" },
+        "savedContext": { "type": "string", "description": "Pinned project memory context" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "name", "description", "instructions", "stack", "progressPercent", "createdAt", "updatedAt"]
+    },
+    "CodeFile": {
+      "title": "CodeFile",
+      "description": "Source file stored inside a project coding workspace.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "projectId": { "type": "string", "description": "Parent project ID" },
+        "fileName": { "type": "string", "description": "File name with extension" },
+        "language": { "type": "string", "description": "Programming language" },
+        "content": { "type": "string", "description": "File source code" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "projectId", "fileName", "language", "content", "createdAt", "updatedAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Short-term, long-term, or project memory item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "scope": { "type": "string", "enum": ["SHORT_TERM", "LONG_TERM", "PROJECT"], "description": "Memory scope" },
+        "projectId": { "type": "string", "description": "Optional linked project ID" },
+        "title": { "type": "string", "description": "Short memory label" },
+        "content": { "type": "string", "description": "Memory fact or preference" },
+        "approved": { "type": "boolean", "description": "User approval state" },
+        "tags": { "type": "array", "description": "Search tags" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "scope", "title", "content", "approved", "tags", "createdAt", "updatedAt"]
+    },
+    "AgentTask": {
+      "title": "AgentTask",
+      "description": "Persistent autonomous agent task with plan, logs, and verification.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "name": { "type": "string", "description": "Task name" },
+        "description": { "type": "string", "description": "Task goal" },
+        "agentType": { "type": "string", "enum": ["ORCHESTRATOR", "RESEARCH", "CODING", "PLANNING", "DOCUMENT", "ANALYSIS", "CREATIVE", "REVIEW"], "description": "Assigned specialist agent" },
+        "status": { "type": "string", "enum": ["PENDING", "PLANNING", "RUNNING", "WAITING_FOR_APPROVAL", "FAILED", "COMPLETED"], "description": "Execution status" },
+        "progressPercent": { "type": "integer", "description": "Task progress 0-100" },
+        "steps": { "type": "array", "description": "Ordered task execution steps" },
+        "dependencies": { "type": "array", "description": "Dependent task IDs or labels" },
+        "logs": { "type": "array", "description": "Execution logs" },
+        "errorHistory": { "type": "array", "description": "Recorded error history" },
+        "resultText": { "type": "string", "description": "Final verified output" },
+        "verificationNotes": { "type": "string", "description": "Review agent verification summary" },
+        "projectId": { "type": "string", "description": "Optional project ID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "name", "description", "agentType", "status", "progressPercent", "steps", "dependencies", "logs", "errorHistory", "createdAt", "updatedAt"]
+    },
+    "ResearchReport": {
+      "title": "ResearchReport",
+      "description": "Saved web research report with verified source URLs.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "query": { "type": "string", "description": "Research query" },
+        "title": { "type": "string", "description": "Report title" },
+        "summary": { "type": "string", "description": "Synthesized research report" },
+        "sourceUrls": { "type": "array", "description": "Fetched source URLs" },
+        "sourceTitles": { "type": "array", "description": "Fetched source titles" },
+        "projectId": { "type": "string", "description": "Optional project ID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "query", "title", "summary", "sourceUrls", "sourceTitles", "createdAt", "updatedAt"]
+    },
+    "UsageRecord": {
+      "title": "UsageRecord",
+      "description": "Per-model token and request usage tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID" },
+        "modelId": { "type": "string", "description": "Model identifier" },
+        "provider": { "type": "string", "description": "Provider name" },
+        "requestCount": { "type": "integer", "description": "Number of requests" },
+        "estimatedInputTokens": { "type": "integer", "description": "Estimated prompt tokens" },
+        "estimatedOutputTokens": { "type": "integer", "description": "Estimated response tokens" },
+        "estimatedCostUsd": { "type": "number", "description": "Estimated cost in USD" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "modelId", "provider", "requestCount", "estimatedInputTokens", "estimatedOutputTokens", "estimatedCostUsd", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document isolated to the authenticated owner."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User chat conversations."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a user conversation."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectWorkspace" },
+      "description": "User projects with instructions and progress."
+    },
+    "/users/{userId}/projects/{projectId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/CodeFile" },
+      "description": "Source files inside a project coding workspace."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "Short-term, long-term, and project memory entries."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AgentTask" },
+      "description": "Autonomous agent task executions and logs."
+    },
+    "/users/{userId}/research/{reportId}": {
+      "schema": { "$ref": "#/entities/ResearchReport" },
+      "description": "Saved web research reports and citations."
+    },
+    "/users/{userId}/usage/{usageId}": {
+      "schema": { "$ref": "#/entities/UsageRecord" },
+      "description": "Model usage tracking records."
+    }
+  }
+}

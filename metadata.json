@@ -1,0 +1,8 @@
+{
+  "name": "ZOODO ASTRA AI",
+  "description": "Advanced multi-model AI assistant with autonomous agents, persistent memory, coding workspace, web research, and multimodal tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
